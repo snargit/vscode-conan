@@ -100,7 +100,8 @@ describe('Conan workspace output parsing', () => {
     assert.equal(asSpelledFrom(link, realRoot), link);
     const outside = path.join(dir.path, 'other', 'x');
     assert.equal(asSpelledFrom(link, outside), outside);
-    assert.equal(asSpelledFrom(real, path.join(realRoot, 'liba')), path.join(realRoot, 'liba'));
+    // The temporary folder may itself be reached through a link (macOS's /var, or a Windows 8.3 name).
+    assert.equal(asSpelledFrom(realRoot, path.join(realRoot, 'liba')), path.join(realRoot, 'liba'));
     assert.equal(asSpelledFrom(undefined, '/x/y'), '/x/y');
     assert.equal(asSpelledFrom(path.join(dir.path, 'missing'), '/x/y'), '/x/y');
   }));
@@ -182,6 +183,16 @@ describe('anchorToolchainFile', () => {
     assert.equal(anchorToolchainFile(path.join(root, 'build', 'conan_toolchain.cmake'), undefined, root),
       '${sourceDir}/build/conan_toolchain.cmake');
   });
+
+  it("anchors a toolchain file that Conan reports through the source folder's real path", () => withTempDirectory(dir => {
+    const real = path.join(dir.path, 'real');
+    fs.mkdirSync(real);
+    const link = path.join(dir.path, 'link');
+    fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+    const binaryDir = path.join(fs.realpathSync.native(link), 'build', 'Release');
+    assert.equal(anchorToolchainFile('generators/conan_toolchain.cmake', binaryDir, link),
+      '${sourceDir}/build/Release/generators/conan_toolchain.cmake');
+  }));
 
   it('leaves macros, paths outside the source folder and unknown build folders alone', () => {
     assert.equal(anchorToolchainFile('${sourceDir}/x.cmake', 'build', root), undefined);

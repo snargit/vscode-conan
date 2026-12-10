@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { asSpelledFrom } from './conanCli';
 import { writeFileIfChanged } from './files';
 
 /**
@@ -60,6 +61,8 @@ export function anchorToolchainFile(toolchainFile: unknown, binaryDir: unknown, 
     full = path.resolve(root, binaryDir, toolchainFile);
   }
 
+  // Conan writes an absolute binaryDir through the source folder's real path (see asSpelledFrom).
+  full = asSpelledFrom(root, full);
   const relative = path.relative(root, full);
   if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
     return undefined;
