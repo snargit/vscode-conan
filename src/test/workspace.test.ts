@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  asSpelledFrom,
   buildInstallArguments,
   compareVersions,
   formatVersion,
@@ -86,6 +87,23 @@ describe('Conan workspace output parsing', () => {
     assert.equal(parseGeneratorsFolderLine('liba/0.1: Writing generators to /x'), undefined);
     assert.equal(parseGeneratorsFolderLine('Generators folder:'), undefined);
   });
+
+  it("spells Conan's paths through the folder as opened, not its real path", () => withTempDirectory(dir => {
+    // Conan resolves symlinks in its working directory, as with macOS's /var -> /private/var.
+    const real = path.join(dir.path, 'real');
+    fs.mkdirSync(path.join(real, 'liba'), { recursive: true });
+    const link = path.join(dir.path, 'link');
+    fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+    const realRoot = fs.realpathSync.native(link);
+
+    assert.equal(asSpelledFrom(link, path.join(realRoot, 'liba', 'build')), path.join(link, 'liba', 'build'));
+    assert.equal(asSpelledFrom(link, realRoot), link);
+    const outside = path.join(dir.path, 'other', 'x');
+    assert.equal(asSpelledFrom(link, outside), outside);
+    assert.equal(asSpelledFrom(real, path.join(realRoot, 'liba')), path.join(realRoot, 'liba'));
+    assert.equal(asSpelledFrom(undefined, '/x/y'), '/x/y');
+    assert.equal(asSpelledFrom(path.join(dir.path, 'missing'), '/x/y'), '/x/y');
+  }));
 });
 
 describe('findConanProject for workspaces', () => {

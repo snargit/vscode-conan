@@ -1,3 +1,4 @@
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CMakeUsage, CMakeUsageCollector, stripEscapes } from './cmakeUsage';
 import { ConanProjectKind } from './conanProject';
@@ -136,7 +137,7 @@ export class ConanCli {
       throw new Error(`'conan workspace info' failed with exit code ${result.exitCode}.`);
     }
 
-    return folders;
+    return folders.map(folder => asSpelledFrom(this.workingDirectory, folder));
   }
 
   /**
@@ -171,7 +172,7 @@ export class ConanCli {
       return {
         profile: request.hostProfile,
         exitCode: result.exitCode,
-        presetsFiles: uniquePaths(generatorsFolders.map(folder => path.join(folder, 'CMakePresets.json'))),
+        presetsFiles: uniquePaths(generatorsFolders.map(folder => path.join(asSpelledFrom(request.projectDirectory, folder), 'CMakePresets.json'))),
       };
     }
 
@@ -179,7 +180,7 @@ export class ConanCli {
     return {
       profile: request.hostProfile,
       exitCode: result.exitCode,
-      presetsFiles: generatorsFolder ? [path.join(generatorsFolder, 'CMakePresets.json')] : [],
+      presetsFiles: generatorsFolder ? [path.join(asSpelledFrom(request.projectDirectory, generatorsFolder), 'CMakePresets.json')] : [],
       cmakeUsage: usage.result(),
     };
   }
@@ -266,6 +267,33 @@ export function uniquePaths(files: readonly string[]): string[] {
     const key = pathKey(file);
     return seen.has(key) ? false : (seen.add(key), true);
   });
+}
+
+/**
+ * `file`, a path Conan reported, spelled through `directory` as given when it's under the
+ * directory's real path. Conan resolves symlinks in its working directory (on macOS, /var is a
+ * link to /private/var), while VS Code, CMake Tools and the folder's state use the folder as it
+ * was opened, so a path through the real folder would match none of them.
+ */
+export function asSpelledFrom(directory: string | undefined, file: string): string {
+  if (!directory) {
+    return file;
+  }
+
+  let real: string;
+  try {
+    real = fs.realpathSync.native(directory);
+  } catch {
+    return file;
+  }
+
+  if (pathKey(real) === pathKey(directory)) {
+    return file;
+  }
+
+  const relative = path.relative(real, file);
+  const inside = relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  return inside ? path.join(path.resolve(directory), relative) : file;
 }
 
 /** A key for comparing paths: resolved, and lower-cased on Windows. */
