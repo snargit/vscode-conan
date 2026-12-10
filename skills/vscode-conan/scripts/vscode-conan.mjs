@@ -11,12 +11,15 @@
 //   selectProfiles --host <profile> [--host <profile>...] [--build <profile>]
 //                                     saves the profiles to install for; installs nothing
 //   installDependencies [--force]     conan install per selected profile, then CMake Tools configures
+//   buildWorkspace [--preset <name>]  for a Conan workspace whose packages build separately: configures
+//                                     and builds each package through CMake Tools, dependencies first
 //
 // --folder defaults to the current directory; it may be inside the workspace folder.
-// --timeout <seconds> defaults to 1800 for installDependencies and 120 otherwise.
+// --timeout <seconds> defaults to 1800 for installDependencies and buildWorkspace, and 120 otherwise.
 //
-// Exit code: 0 the operation succeeded; 1 it failed (an "error", or an install whose outcome is
-// partiallyFailed or userPresetsNotOwned); 2 the extension couldn't be reached.
+// Exit code: 0 the operation succeeded; 1 it failed (an "error", an install whose outcome is
+// partiallyFailed, userPresetsNotOwned or conanTooOld, or a workspace build that didn't succeed);
+// 2 the extension couldn't be reached.
 //
 // Needs Node.js 18 or later and nothing else. Keep in step with src/core/externalEndpoint.ts.
 import * as fs from 'node:fs';
@@ -25,9 +28,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 const PROTOCOL_VERSION = 1;
-const OPERATIONS = ['getStatus', 'listProfiles', 'selectProfiles', 'installDependencies'];
-const USAGE = 'Usage: node vscode-conan.mjs <getStatus|listProfiles|selectProfiles|installDependencies> '
-  + '[--folder <path>] [--host <profile>]... [--build <profile>] [--force] [--timeout <seconds>]';
+const OPERATIONS = ['getStatus', 'listProfiles', 'selectProfiles', 'installDependencies', 'buildWorkspace'];
+const USAGE = 'Usage: node vscode-conan.mjs <getStatus|listProfiles|selectProfiles|installDependencies|buildWorkspace> '
+  + '[--folder <path>] [--host <profile>]... [--build <profile>] [--force] [--preset <name>] [--timeout <seconds>]';
+const LONG_OPERATIONS = ['installDependencies', 'buildWorkspace'];
 
 class Unreachable extends Error {}
 
@@ -44,11 +48,15 @@ try {
   if (options.operation === 'installDependencies') {
     args.force = options.force;
   }
+  if (options.operation === 'buildWorkspace' && options.preset) {
+    args.preset = options.preset;
+  }
 
-  const timeout = options.timeout ?? (options.operation === 'installDependencies' ? 1800 : 120);
+  const timeout = options.timeout ?? (LONG_OPERATIONS.includes(options.operation) ? 1800 : 120);
   const response = await send(endpoint, { version: PROTOCOL_VERSION, token: endpoint.token, operation: options.operation, arguments: args }, timeout);
   const failed = 'error' in response
-    || ['partiallyFailed', 'userPresetsNotOwned'].includes(response.result?.outcome);
+    || ['partiallyFailed', 'userPresetsNotOwned', 'conanTooOld'].includes(response.result?.outcome)
+    || response.result?.succeeded === false;
   print('error' in response ? { error: response.error } : response.result);
   process.exitCode = failed ? 1 : 0;
 } catch (error) {
@@ -74,6 +82,7 @@ function parseArguments(argv) {
       case '--host': options.hosts.push(...value().split(',').map(p => p.trim()).filter(p => p.length > 0)); break;
       case '--build': options.build = value(); break;
       case '--force': options.force = true; break;
+      case '--preset': options.preset = value(); break;
       case '--timeout': options.timeout = Number(value()); break;
       default: throw new Error(`Unknown option '${argv[i]}'. ${USAGE}`);
     }
@@ -110,7 +119,7 @@ function findEndpoint(folder) {
   throw new Unreachable(open.length === 0
     ? 'No VS Code window has a Conan CMake project open with the "Conan for CMake Tools" extension '
       + '(or its conan.allowExternalCallers setting is off). Ask the user to open the folder in VS Code.'
-    : `No VS Code window has ${folder} open as a Conan CMake project (workspace folders with a conanfile and a CMakeLists.txt). `
+    : `No VS Code window has ${folder} open as a Conan CMake project (workspace folders with a conanws.py or conanws.yml, or a conanfile and a CMakeLists.txt). `
       + `Open ones: ${open.join(', ')}. Pass --folder, or ask the user to open the folder in VS Code.`);
 }
 

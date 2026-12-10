@@ -13,6 +13,9 @@ The extension only acts on a workspace folder whose root contains both:
 - a `conanfile.py` or `conanfile.txt` (the only files `conan install` accepts), and
 - a `CMakeLists.txt`.
 
+or a Conan workspace's `conanws.py` or `conanws.yml`, with or without a root `CMakeLists.txt`
+(see [Conan workspaces](#conan-workspaces)).
+
 Any other folder is left alone. The **Conan** commands are hidden from the Command Palette unless
 a managed folder is open.
 
@@ -79,7 +82,8 @@ successful install. It runs Conan only if they differ, then configures.
 
 The install is out of date when any of these changes:
 
-- `conanfile.py` or `conanfile.txt`, `conan.lock`, or `conandata.yml` in the project folder;
+- `conanfile.py` or `conanfile.txt`, `conan.lock`, or `conandata.yml` in the project folder
+  (for a workspace, see [Conan workspaces](#conan-workspaces));
 - the Conan home in use, from `CONAN_HOME` or a `.conanrc`;
 - a selected profile, **as Conan resolves it**. The fingerprint uses `conan profile show` output,
   so editing a profile, or a profile it `include()`s, counts. Editing an unrelated profile, or
@@ -109,10 +113,107 @@ the next check (on reopen, or the next watched change) picks it up.
 - The conanfile must use the `CMakeToolchain` and `CMakeDeps` generators.
 - A hand-written `CMakeUserPresets.json` (one without a `vendor.conan` key) is never overwritten.
 
+### Conan workspaces
+
+A [Conan workspace](https://docs.conan.io/2/incubating.html#workspaces) groups several packages,
+each with its own conanfile, in one folder. The extension manages it in one of two ways:
+
+- **With a root `CMakeLists.txt`**, which builds all the packages as one CMake project, as
+  `conan new workspace` lays it out. [`samples/workspace`](samples/workspace) is an example.
+  This section describes it.
+- **Without one**, each package is its own CMake project. See
+  [A workspace without a root CMakeLists.txt](#a-workspace-without-a-root-cmakeliststxt).
+
+- **Install.** For each selected profile, the extension runs `conan workspace super-install` in
+  the folder, with the same `-pr:h`, `-pr:b`, `-c`, `--build=missing` and `--format=json`
+  arguments as `conan install`. The presets come from the workspace's root conanfile.
+- **Conan 2.35 or later.** It's the first release whose workspaces don't need
+  `CONAN_WORKSPACE_ENABLE`. With an older Conan, the extension installs nothing and doesn't
+  configure, and the install's outcome is `conanTooOld`. Conan still calls workspaces
+  experimental, and warns so in the output.
+- **The root conanfile.** `conanws.py` must define `root_conanfile()`, returning a `ConanFile`
+  that has settings, the `CMakeToolchain` and `CMakeDeps` generators, and `cmake_layout(self)` in
+  `layout()`. Without it (for example, with only a `conanws.yml`), the super-install writes no
+  toolchain or presets, and the extension warns about it.
+- **Which file defines the folder.** A workspace file takes precedence over a conanfile at the
+  root. A package folder opened on its own, with its own `CMakeLists.txt`, is managed as an
+  ordinary conanfile project.
+- **Keeping up to date.** The install is also out of date when `conanws.py` or `conanws.yml`
+  changes, or any package's `conanfile.py` or `conanfile.txt`, `conan.lock` or `conandata.yml`.
+  The extension takes the packages from `conan workspace info`, so a list that `conanws.py`
+  computes counts too. While the folder is open, these files are watched as well, and the list
+  of packages is read again when `conanws.py` or `conanws.yml` changes.
+
+#### A workspace without a root CMakeLists.txt
+
+Without a root `CMakeLists.txt`, each package is its own CMake project, with its own build
+folders and presets. [`samples/workspace-packages`](samples/workspace-packages) is an example.
+The Conan version needed, the package list and keeping up to date work as above. Adding or
+removing the root `CMakeLists.txt` switches between the two ways, and the install is then out of
+date.
+
+- **Install.** For each selected profile, the extension runs `conan workspace install`, with the
+  same `-pr:h`, `-pr:b`, `-c` and `--build=missing` arguments as `conan install`. It installs
+  each package in dependency order, the workspace's own packages as editables. There is no
+  `--format=json`, so the extension reads each package's generators folder from Conan's output.
+- **Each package's conanfile** needs settings, the `CMakeToolchain` and `CMakeDeps` generators,
+  and `cmake_layout(self)` in `layout()`. There is no root conanfile, so `conanws.py` needs no
+  `root_conanfile()`.
+- **Presets.** The extension writes a `CMakeUserPresets.json` in each package folder, listing
+  that package's presets for every selected profile, with the toolchain file anchored to
+  `${sourceDir}`. The configure presets have the same `conan-<profile>-<build type>` names in
+  every package. If any package has a hand-written `CMakeUserPresets.json`, the extension
+  installs nothing and the outcome is `userPresetsNotOwned`.
+- **The projects CMake Tools loads.** The extension sets `cmake.sourceDirectory` in the folder's
+  `.vscode/settings.json` to the packages that have a `CMakeLists.txt`, dependencies first, and
+  CMake Tools loads each as a CMake project. It only replaces a list it wrote: if you set
+  `cmake.sourceDirectory` yourself, it leaves yours and warns. It removes its own when the
+  workspace gets a root `CMakeLists.txt`.
+- **Selecting, not configuring.** After the install, the extension selects a Conan preset in
+  CMake Tools but doesn't configure, and offers **Build Workspace**. A package's workspace
+  dependencies must be built before it: as editables, its `find_package` finds their headers in
+  their folders and their libraries in their build folders, so until they're built it can't
+  even configure (`Library '...' not found in package`). CMake Tools builds each project on its
+  own, so it can't put them in order. See [Build Workspace](#build-workspace).
+- **Results.** The status's `kind` is `workspacePerPackage`, and `configurePresets` lists the
+  configure presets of all the packages, each name once. There's no `cmakeUsage`: each package
+  has its own.
+
+#### Build Workspace
+
+**Conan: Build Workspace** (`conan.buildWorkspace`) builds every package, dependencies first,
+through CMake Tools:
+
+1. If the dependencies are out of date, it installs them first, as **Install Dependencies**
+   would.
+2. It builds the configure preset selected in CMake Tools. If there is only one, it builds that
+   one. Otherwise, from the Command Palette it asks, and a tool, command or script call needs
+   a `preset`.
+3. It builds the packages in the order the extension installed them, which is Conan's
+   dependency order, and the order of `cmake.sourceDirectory`. For each package, it has CMake
+   Tools configure it if it has no build files yet for that preset, then build it. They build
+   with CMake Tools' own kit, environment and build folders, so CMake Tools' own builds
+   afterwards are incremental. The **Conan** output has a `========== Building <package> (<preset>)
+   ==========` line for each package, then its result; CMake Tools' output has the build itself.
+4. It stops at the first package that fails, since the packages after it may need it.
+
+Once every package has been built, CMake Tools' own builds work for the package you're editing.
+Run Build Workspace again after changing a package that others use, so that they are rebuilt
+against it. While any package has no build files for the selected preset, the status has a hint
+to run Build Workspace.
+
+CMake Tools selects a configure preset for all its projects at once, so the packages share one
+selection. With several VS Code workspace folders open, selecting a preset for one selects it in
+the others too.
+
+Build Workspace is only offered for a workspace without a root `CMakeLists.txt`. A workspace
+with one, or a single conanfile, is one CMake project, which **CMake: Build** builds in order.
+Run through a tool, command or the script on such a folder, it fails with a hint that says so.
+
 ## Agents and automation
 
 Everything the commands do can also be done without any UI, by agents and by other extensions.
-There are four operations, reached three ways:
+There are five operations, reached three ways:
 
 | Operation | Agent tool | Command | Skill script |
 | --- | --- | --- | --- |
@@ -120,6 +221,7 @@ There are four operations, reached three ways:
 | List profiles | `conan_listProfiles` | `conan.listProfiles` | `listProfiles` |
 | Select profiles | `conan_selectProfiles` | `conan.selectProfiles` | `selectProfiles` |
 | Install | `conan_installDependencies` | `conan.installDependencies` | `installDependencies` |
+| Build a workspace | `conan_buildWorkspace` | `conan.buildWorkspace` | `buildWorkspace` |
 
 ### Agent skill
 
@@ -155,12 +257,14 @@ Copilot agent mode, can drive it. Each returns JSON. When the call fails, the JS
 | `conan_listProfiles` | `#conanProfiles` | none | Read-only. Returns the output of `conan profile list`. |
 | `conan_selectProfiles` | `#conanSelectProfiles` | `folder?`, `hostProfiles`, `buildProfile?` | Saves the profiles to install, checked against `conan profile list`. The first time, it also sets the CMake Tools settings described above. It doesn't install anything. Returns the status. **Asks the user to confirm.** |
 | `conan_installDependencies` | `#conanInstall` | `folder?`, `force?` | Runs the installs (after any install already running for the folder), writes `CMakeUserPresets.json`, then selects a `conan-*` preset in CMake Tools and configures. Returns the [install report](#results). **Asks the user to confirm.** |
+| `conan_buildWorkspace` | `#conanBuildWorkspace` | `folder?`, `preset?` | For a `workspacePerPackage` folder only: installs if out of date, then configures (where needed) and builds every package, dependencies first (see [Build Workspace](#build-workspace)). Without `preset`, it builds the preset selected in CMake Tools, or the only one. Returns the [build report](#results). **Asks the user to confirm.** |
 
 `folder` is a workspace folder's path or name. It can be left out when only one Conan CMake
 project is open.
 
 A typical agent sequence is `conan_getStatus`, then `conan_selectProfiles`, then
-`conan_installDependencies`. Building is left to CMake Tools.
+`conan_installDependencies`. Building is left to CMake Tools, except for a workspace whose
+packages build separately, which `conan_buildWorkspace` builds.
 
 ### Agents outside VS Code's chat
 
@@ -173,12 +277,14 @@ node vscode-conan.mjs getStatus [--folder <path>]
 node vscode-conan.mjs listProfiles [--folder <path>]
 node vscode-conan.mjs selectProfiles --host <profile> [--host <profile>...] [--build <profile>] [--folder <path>]
 node vscode-conan.mjs installDependencies [--force] [--folder <path>] [--timeout <seconds>]
+node vscode-conan.mjs buildWorkspace [--preset <name>] [--folder <path>] [--timeout <seconds>]
 ```
 
 The script finds the VS Code window whose workspace folder holds `--folder` (by default the
 current directory), runs the operation there, waits, and prints the result as JSON. It exits with
 0 if the operation succeeded, 1 if it failed (an `error`, or an install `outcome` of
-`partiallyFailed` or `userPresetsNotOwned`), and 2 if no VS Code window could be reached for the
+`partiallyFailed`, `userPresetsNotOwned` or `conanTooOld`, or a workspace build that didn't
+succeed), and 2 if no VS Code window could be reached for the
 folder. It doesn't ask the user to confirm, because the agent's own permission for running it
 already covers that. The Conan output channel logs each request.
 
@@ -203,20 +309,31 @@ The status (`getStatus`, `selectProfiles`) has:
 
 | Field | Meaning |
 | --- | --- |
-| `folder`, `folderName`, `conanfile`, `usesCmakeLayout` | The project. |
+| `folder`, `folderName`, `conanfile`, `usesCmakeLayout` | The project. For a workspace, `conanfile` is `conanws.py`, or else `conanws.yml`. |
+| `kind` | `conanfile`; `workspace`, a Conan workspace built as one CMake project; or `workspacePerPackage`, one without a root `CMakeLists.txt`. |
+| `workspacePackages` | A workspace's package folders, relative to `folder`, when Conan can list them. |
 | `hostProfiles`, `buildProfile` | The selected profiles; `hostProfiles` is empty until profiles are chosen. |
 | `upToDate` | The last install still matches the conanfile, `conan.lock`, `conandata.yml`, Conan home and selected profiles. |
 | `installing` | An install is running for the folder. |
+| `building` | Build Workspace is running for the folder. |
 | `configurePresets` | The `conan-*` configure presets available to CMake Tools. |
 | `availableProfiles` | The output of `conan profile list`. Missing if Conan couldn't be run; a hint says why. |
 | `cmakeUsage` | See below. |
 | `hints` | See below. |
 
 The install report (`installDependencies`) has `folder`; `outcome` (`installed`, `upToDate`,
-`partiallyFailed` or `userPresetsNotOwned`); `profiles`, the ones Conan ran for, each with
+`partiallyFailed`, `userPresetsNotOwned`, or `conanTooOld` for a workspace and a Conan older
+than 2.35); `profiles`, the ones Conan ran for, each with
 `profile`, `succeeded`, `exitCode` and, when it failed, `errorOutput` (the last 20 lines of
 Conan's output, where it reports the error); `configurePresets`; `configuredPreset`, the preset
 CMake Tools was configured with; `cmakeUsage`; and `hints`.
+
+The build report (`buildWorkspace`) has `folder`; `succeeded`; `configurePreset`; `install`, the
+install report of the install it ran first (usually `upToDate`); `packages`, in build order, each
+with `path` (relative to the folder), `outcome` (`built`, `failed`, `notBuilt` because an earlier
+package failed, or `noConfiguration` because the package has no such configure preset) and
+`configured` (it had no build files, so CMake's configure step ran first), and for a failed
+package `exitCode` and `errorOutput`, the end of its output; and `hints`.
 
 - **`cmakeUsage`**: for each selected host profile, the `findPackages` names and the link
   `targets` of its direct dependencies, which a `CMakeLists.txt` needs to use them. They come from
@@ -244,6 +361,7 @@ await vscode.commands.executeCommand('conan.listProfiles');                     
 await vscode.commands.executeCommand('conan.getStatus', { folder: 'hello-app' });       // status
 await vscode.commands.executeCommand('conan.selectProfiles', { hostProfiles: ['default', 'debug'], buildProfile: 'default' });
 await vscode.commands.executeCommand('conan.installDependencies', { force: false });    // install report
+await vscode.commands.executeCommand('conan.buildWorkspace', { preset: 'conan-default-release' }); // build report
 ```
 
 `conan.getStatus` and `conan.listProfiles` exist only for callers that pass arguments, so they're
@@ -280,6 +398,8 @@ npm run package   # build the .vsix
   plugin marketplace for it. The skill's script is plain JavaScript with no dependencies. It must
   stay in step with `src/core/externalEndpoint.ts`, and the unit tests run it against the
   endpoint.
+- **Integration tests:** the Conan workspace tests need Conan 2.35 or later, and are skipped
+  with an older Conan.
 - **Extension-host test:** `npm run test:host` runs `src/hostTest` inside your installed VS Code.
   It uses a throwaway profile and a scratch copy of `samples/hello-app`, and exercises the tools,
   the commands' argument forms and the skill's script end to end. It needs CMake Tools installed, a `default`

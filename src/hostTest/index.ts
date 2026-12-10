@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 
-const TOOLS = ['conan_getStatus', 'conan_listProfiles', 'conan_selectProfiles', 'conan_installDependencies'];
+const TOOLS = ['conan_getStatus', 'conan_listProfiles', 'conan_selectProfiles', 'conan_installDependencies', 'conan_buildWorkspace'];
 
 // The 'code' launcher doesn't forward the extension host's console, so progress also goes to a log file.
 const LOG = process.env.VSCODE_CONAN_HOST_TEST_LOG;
@@ -67,6 +67,11 @@ async function runSteps(): Promise<void> {
   await assert.rejects(
     Promise.resolve(vscode.commands.executeCommand('conan.installDependencies', {})),
     /No Conan profiles are selected/);
+
+  step('conan.buildWorkspace refuses a folder that is one CMake project');
+  await assert.rejects(
+    Promise.resolve(vscode.commands.executeCommand('conan.buildWorkspace', {})),
+    /kind is conanfile, one CMake project/);
 
   step('conan.selectProfiles with arguments');
   const selected = await vscode.commands.executeCommand<Record<string, unknown>>('conan.selectProfiles', { hostProfiles: ['default'], folder });

@@ -15,6 +15,16 @@ export interface FolderState {
   installFingerprint?: string;
   /** Per host profile, the CMake names of its direct dependencies from its last successful install. */
   cmakeUsage?: Record<string, CMakeUsage>;
+  /**
+   * For a workspace whose packages build separately, the package folders whose CMakeUserPresets.json
+   * the last install wrote, in install order (dependencies first), relative to the folder with '/'.
+   */
+  packagePresets?: string[];
+  /**
+   * The cmake.sourceDirectory this extension last wrote to the folder's settings, so it only ever
+   * changes or removes a value it wrote itself.
+   */
+  sourceDirectories?: string[];
 }
 
 export function defaultFolderState(): FolderState {

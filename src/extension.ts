@@ -12,6 +12,8 @@ interface CommandArgs {
   force?: boolean;
   hostProfiles?: string[];
   buildProfile?: string;
+  /** For conan.buildWorkspace: the configure preset to build the packages with. */
+  preset?: string;
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -33,6 +35,9 @@ export function activate(context: vscode.ExtensionContext): void {
       withoutUi(async () => controller.getStatus(controller.resolveFolder(args?.folder)))),
     vscode.commands.registerCommand('conan.listProfiles', (args?: CommandArgs) =>
       withoutUi(() => controller.listProfiles(args?.folder ? controller.resolveFolder(args.folder) : undefined))),
+    vscode.commands.registerCommand('conan.buildWorkspace', (args?: CommandArgs) => args
+      ? withoutUi(() => controller.buildWorkspace(controller.resolveFolder(args.folder), args.preset))
+      : controller.buildWorkspaceInteractive()),
 
     ...registerTools(controller),
     new ExternalCallers(controller, output),

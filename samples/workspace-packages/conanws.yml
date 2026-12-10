@@ -1,0 +1,7 @@
+# The workspace's packages, each its own CMake project, in the order they build: app uses banner.
+# There is no root CMakeLists.txt, so CMake Tools loads each package as its own project.
+packages:
+  - path: banner
+    ref: banner/0.1
+  - path: app
+    ref: app/0.1

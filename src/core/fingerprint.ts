@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { ConanProject } from './conanProject';
+import { ConanProject, isWorkspace, WORKSPACE_FILE_NAMES } from './conanProject';
 
 // Bump when the install arguments or the fingerprint's inputs change, to force a reinstall.
 const FORMAT_VERSION = '2';
@@ -15,12 +15,16 @@ export interface ResolvedConanInputs {
   readonly home: string;
   /** `conan profile show` output for each host profile, in order. */
   readonly profiles: readonly string[];
+  /** For a workspace, its packages' folders (`conan workspace info`), in order; otherwise none. */
+  readonly workspacePackageFolders?: readonly string[];
 }
 
 /**
  * A hash of everything that decides what `conan install` produces, so the install can be skipped
  * when nothing has changed:
- * - the conanfile, conan.lock and conandata.yml;
+ * - the conanfile, conan.lock and conandata.yml; for a workspace, conanws.py and conanws.yml, the
+ *   root's conan.lock and conandata.yml, and those files and the conanfile of every package, since
+ *   the install resolves their requirements;
  * - the Conan home in use, so switching it (CONAN_HOME, .conanrc) counts;
  * - the selected profiles as Conan resolves them (`conan profile show`), so edits to a profile or
  *   to a profile it includes count, and edits to unrelated profiles don't.
@@ -42,9 +46,29 @@ export function computeInstallFingerprint(
   };
 
   add(FORMAT_VERSION);
-  addFile(project.conanfilePath);
+  if (project.kind === 'workspacePerPackage') {
+    // The same files install differently once the root CMakeLists.txt comes or goes.
+    add('kind:packages');
+  }
+
+  if (isWorkspace(project)) {
+    for (const name of WORKSPACE_FILE_NAMES) {
+      addFile(path.join(project.rootDirectory, name));
+    }
+  } else {
+    addFile(project.conanfilePath);
+  }
+
   for (const name of CONAN_INPUT_FILES.filter(name => !name.startsWith('conanfile.'))) {
     addFile(path.join(project.rootDirectory, name));
+  }
+
+  // Only for a workspace, so a conanfile project's fingerprint is what it was before workspaces.
+  for (const folder of resolved.workspacePackageFolders ?? []) {
+    add(`package:${folder}`);
+    for (const name of CONAN_INPUT_FILES) {
+      addFile(path.join(folder, name));
+    }
   }
 
   add(`home:${resolved.home}`);

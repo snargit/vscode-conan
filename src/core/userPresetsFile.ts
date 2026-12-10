@@ -68,6 +68,11 @@ export function readConfigurePresetNames(presetsFile: string): string[] {
   }
 }
 
+/** `folder` relative to `directory` with '/' separators, or its full path if it's outside. */
+export function relativePath(directory: string, folder: string): string {
+  return toIncludePath(directory, folder);
+}
+
 function toIncludePath(projectDirectory: string, file: string): string {
   const relative = path.relative(projectDirectory, file);
   const inside = relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative);

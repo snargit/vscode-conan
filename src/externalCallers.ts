@@ -76,8 +76,11 @@ export class ExternalCallers implements vscode.Disposable {
       }
       case 'installDependencies':
         return this.controller.install(folder!, args.force === true, undefined, 'script');
+      case 'buildWorkspace':
+        return this.controller.buildWorkspace(folder!, typeof args.preset === 'string' ? args.preset : undefined, undefined, 'script');
       default:
-        throw new ConanRequestError(`Unknown operation '${request.operation}'. Operations: getStatus, listProfiles, selectProfiles, installDependencies.`);
+        throw new ConanRequestError(`Unknown operation '${request.operation}'. `
+          + 'Operations: getStatus, listProfiles, selectProfiles, installDependencies, buildWorkspace.');
     }
   }
 

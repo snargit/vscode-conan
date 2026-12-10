@@ -1,7 +1,7 @@
 {
   "name": "vscode-conan",
   "displayName": "Conan for CMake Tools",
-  "description": "Installs Conan 2 dependencies for each selected Conan profile and hands the CMake presets to CMake Tools.",
+  "description": "Installs Conan 2 dependencies, for a conanfile or a Conan workspace, for each selected Conan profile and hands the CMake presets to CMake Tools.",
   "version": "0.1.0",
   "publisher": "snargit",
   "license": "MIT",
@@ -19,7 +19,8 @@
     "conan",
     "cmake",
     "c++",
-    "dependencies"
+    "dependencies",
+    "conan workspace"
   ],
   "extensionDependencies": [
     "ms-vscode.cmake-tools"
@@ -27,10 +28,13 @@
   "activationEvents": [
     "workspaceContains:conanfile.py",
     "workspaceContains:conanfile.txt",
+    "workspaceContains:conanws.py",
+    "workspaceContains:conanws.yml",
     "onLanguageModelTool:conan_getStatus",
     "onLanguageModelTool:conan_listProfiles",
     "onLanguageModelTool:conan_selectProfiles",
-    "onLanguageModelTool:conan_installDependencies"
+    "onLanguageModelTool:conan_installDependencies",
+    "onLanguageModelTool:conan_buildWorkspace"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -43,6 +47,11 @@
       {
         "command": "conan.selectProfiles",
         "title": "Select Profiles...",
+        "category": "Conan"
+      },
+      {
+        "command": "conan.buildWorkspace",
+        "title": "Build Workspace",
         "category": "Conan"
       },
       {
@@ -67,6 +76,10 @@
           "when": "conan.hasConanCMakeProject"
         },
         {
+          "command": "conan.buildWorkspace",
+          "when": "conan.hasWorkspacePerPackage"
+        },
+        {
           "command": "conan.getStatus",
           "when": "false"
         },
@@ -89,13 +102,13 @@
           "type": "boolean",
           "default": false,
           "scope": "resource",
-          "description": "Reinstall Conan dependencies automatically when the conanfile, conan.lock, conandata.yml, .conanrc or a selected Conan profile changes, instead of asking first."
+          "description": "Reinstall Conan dependencies automatically when the conanfile, conanws.py, conanws.yml, conan.lock, conandata.yml, .conanrc, a workspace package's conanfile or a selected Conan profile changes, instead of asking first."
         },
         "conan.allowExternalCallers": {
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "markdownDescription": "Let agents outside VS Code's chat, such as Claude Code or Codex in a terminal, run the extension's operations (status, profiles, install) through the script in its agent skill. Each VS Code window listens on a named pipe or Unix socket that only processes able to read your own files can use."
+          "markdownDescription": "Let agents outside VS Code's chat, such as Claude Code or Codex in a terminal, run the extension's operations (status, profiles, install, workspace build) through the script in its agent skill. Each VS Code window listens on a named pipe or Unix socket that only processes able to read your own files can use."
         }
       }
     },
@@ -106,8 +119,8 @@
         "displayName": "Conan: Get Status",
         "canBeReferencedInPrompt": true,
         "icon": "$(package)",
-        "userDescription": "Show the Conan profiles, install state and CMake presets for a Conan CMake project.",
-        "modelDescription": "Gets the Conan dependency status of a workspace folder that has a conanfile and a CMakeLists.txt: the selected host profiles and build profile, the profiles available (availableProfiles, from 'conan profile list'), whether the last 'conan install' is still up to date, whether an install is running, the conan-* CMake configure presets available to CMake Tools, and cmakeUsage: per host profile, the find_package names and link targets of the direct dependencies, from its last successful install. hints, when present, say what to do next. Read-only. Call this first to see whether profiles need selecting or dependencies need installing.",
+        "userDescription": "Show the Conan profiles, install state and CMake presets for a Conan CMake project or Conan workspace.",
+        "modelDescription": "Gets the Conan dependency status of a workspace folder that has a conanfile and a CMakeLists.txt, or a Conan workspace (conanws.py or conanws.yml): kind (conanfile; workspace, a Conan workspace whose root CMakeLists.txt builds its packages as one CMake project; or workspacePerPackage, a Conan workspace with no root CMakeLists.txt whose packages are separate CMake projects), workspacePackages (a workspace's package folders), the selected host profiles and build profile, the profiles available (availableProfiles, from 'conan profile list'), whether the last install is still up to date, whether an install or workspace build is running, the conan-* CMake configure presets available to CMake Tools, and cmakeUsage: per host profile, the find_package names and link targets of the direct dependencies, from its last successful install. hints, when present, say what to do next. Read-only. Call this first to see whether profiles need selecting or dependencies need installing.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -171,7 +184,7 @@
         "canBeReferencedInPrompt": true,
         "icon": "$(cloud-download)",
         "userDescription": "Install Conan dependencies for the selected profiles, then configure with CMake Tools.",
-        "modelDescription": "Runs 'conan install' for each selected profile of a Conan CMake project, writes CMakeUserPresets.json so each profile appears as a conan-<profile>-<build type> configure preset, then selects one of those presets in CMake Tools and configures. Run it after changing the conanfile, conandata.yml or conan.lock, instead of running conan install in a terminal. Profiles must have been selected first (conan_selectProfiles). Skips the install if nothing has changed since the last one, unless force is true; waits for an install that's already running. Missing packages are built from source, which can take minutes. The result's outcome is installed, upToDate, partiallyFailed or userPresetsNotOwned. A failed profile's errorOutput has the end of Conan's output, where it reports the error. cmakeUsage gives each profile's find_package names and link targets: use those in CMakeLists.txt, not names guessed from the package. hints, when present, say what to do next; one that says to ask the user means ask before doing it. Building is done separately with CMake Tools.",
+        "modelDescription": "Runs 'conan install' for each selected profile of a Conan CMake project ('conan workspace super-install' for a Conan workspace, 'conan workspace install' for one whose packages build separately; both need Conan 2.35 or later), writes CMakeUserPresets.json (for a workspace whose packages build separately, one in each package) so each profile appears as a conan-<profile>-<build type> configure preset, then selects one of those presets in CMake Tools and configures; for a workspace whose packages build separately it only selects the preset, and conan_buildWorkspace configures and builds the packages. Run it after changing the conanfile, conanws.py, conanws.yml, conandata.yml or conan.lock, instead of running conan install in a terminal. Profiles must have been selected first (conan_selectProfiles). Skips the install if nothing has changed since the last one, unless force is true; waits for an install that's already running. Missing packages are built from source, which can take minutes. The result's outcome is installed, upToDate, partiallyFailed, userPresetsNotOwned or conanTooOld. A failed profile's errorOutput has the end of Conan's output, where it reports the error. cmakeUsage gives each profile's find_package names and link targets: use those in CMakeLists.txt, not names guessed from the package. hints, when present, say what to do next; one that says to ask the user means ask before doing it. Building is done separately with CMake Tools, or for a workspace whose packages build separately, with conan_buildWorkspace.",
         "inputSchema": {
           "type": "object",
           "properties": {
@@ -182,6 +195,28 @@
             "force": {
               "type": "boolean",
               "description": "Install even if nothing has changed since the last install. Default false."
+            }
+          }
+        }
+      },
+      {
+        "name": "conan_buildWorkspace",
+        "toolReferenceName": "conanBuildWorkspace",
+        "displayName": "Conan: Build Workspace",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(tools)",
+        "userDescription": "Build the packages of a Conan workspace, dependencies first, through CMake Tools.",
+        "modelDescription": "Only for a Conan workspace whose packages build separately (getStatus kind workspacePerPackage, no root CMakeLists.txt): installs if the dependencies are out of date, then configures (where needed) and builds every package through CMake Tools, in dependency order, with one configure preset. A package finds its workspace dependencies' libraries in their build folders, so it fails to configure ('Library ... not found in package') until they're built; building the packages one by one in CMake Tools doesn't work. Run it again after changing a package that others use. Without preset, it builds with the configure preset selected in CMake Tools, or the only one there is. Stops at the first package that fails. The result has succeeded, configurePreset, install (the install report of the install that ran first) and packages in build order, each with path, outcome (built, failed, notBuilt after an earlier failure, or noConfiguration) and configured; a failed package has exitCode and errorOutput, the end of its configure or build output. hints, when present, say what to do next.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "folder": {
+              "type": "string",
+              "description": "Path or name of the workspace folder. Optional when only one Conan CMake project is open."
+            },
+            "preset": {
+              "type": "string",
+              "description": "The configure preset to build the packages with, one of getStatus's configurePresets. Defaults to the one selected in CMake Tools, or the only one."
             }
           }
         }

@@ -15,9 +15,13 @@ interface InstallInput extends FolderInput {
   force?: boolean;
 }
 
+interface BuildWorkspaceInput extends FolderInput {
+  preset?: string;
+}
+
 /**
  * Language model tools, so agents (e.g. Copilot agent mode) can drive the same workflow as the
- * commands. The two tools with side effects ask the user to confirm first. Names and input schemas
+ * commands. The tools with side effects ask the user to confirm first. Names and input schemas
  * must match `contributes.languageModelTools` in package.json.
  */
 export function registerTools(controller: ConanController): vscode.Disposable[] {
@@ -63,6 +67,22 @@ export function registerTools(controller: ConanController): vscode.Disposable[] 
       }),
       invoke: (options, token) => run(() =>
         controller.install(controller.resolveFolder(options.input.folder), options.input.force ?? false, token, 'tool')),
+    }),
+
+    vscode.lm.registerTool<BuildWorkspaceInput>('conan_buildWorkspace', {
+      prepareInvocation: options => ({
+        invocationMessage: 'Building the Conan workspace',
+        confirmationMessages: {
+          title: 'Build the Conan workspace?',
+          message: new vscode.MarkdownString(
+            `Configure (where needed) and build each package of the workspace${options.input.folder ? ` in \`${options.input.folder}\`` : ''} `
+            + 'through CMake Tools, dependencies first, with '
+            + (options.input.preset ? `the \`${options.input.preset}\` configure preset.` : 'the configure preset selected in CMake Tools.')
+            + ' Stops at the first package that fails.'),
+        },
+      }),
+      invoke: (options, token) => run(() =>
+        controller.buildWorkspace(controller.resolveFolder(options.input.folder), options.input.preset, token, 'tool')),
     }),
   ];
 }

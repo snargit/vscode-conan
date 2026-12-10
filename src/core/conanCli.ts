@@ -1,13 +1,24 @@
 import * as path from 'node:path';
-import { CMakeUsage, CMakeUsageCollector } from './cmakeUsage';
+import { CMakeUsage, CMakeUsageCollector, stripEscapes } from './cmakeUsage';
+import { ConanProjectKind } from './conanProject';
 import { OutputTail } from './outputTail';
 import { runProcess } from './process';
 
-/** Arguments for a single `conan install` of one host profile. */
+/**
+ * Arguments for a single install of one host profile: `conan install`, or for a workspace
+ * `conan workspace super-install` or `conan workspace install`, which take the same options.
+ */
 export interface ConanInstallRequest {
   readonly projectDirectory: string;
   readonly hostProfile: string;
   readonly buildProfile: string;
+  /**
+   * What to install. A 'workspace' installs as one project: its packages' external dependencies,
+   * with the generators of conanws.py's root conanfile. A 'workspacePerPackage' installs each
+   * package, in dependency order, as an editable with its own generators. Conan finds a workspace
+   * from the working directory, so neither command takes a folder. Default 'conanfile'.
+   */
+  readonly kind?: ConanProjectKind;
   /** CMake generator written into the presets. */
   readonly generator?: string;
   readonly buildMissing?: boolean;
@@ -16,17 +27,31 @@ export interface ConanInstallRequest {
 export interface ProfileInstallResult {
   readonly profile: string;
   readonly exitCode: number;
-  /** The CMakePresets.json Conan generated for this profile, if the install succeeded. */
-  readonly presetsFile?: string;
+  /**
+   * The CMakePresets.json files Conan generated for this profile, if the install succeeded: one, or
+   * for a workspace whose packages build separately, one per package in the order they installed.
+   */
+  readonly presetsFiles: readonly string[];
   /** If the install failed, the end of Conan's output, where it reports the error. */
   readonly errorOutput?: string;
   /** If the install succeeded, the find_package names and targets CMakeDeps reported for the direct dependencies. */
   readonly cmakeUsage?: CMakeUsage;
 }
 
+/** A Conan version, as `conan --version` reports it. */
+export interface ConanVersion {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+}
+
 export function buildInstallArguments(request: ConanInstallRequest): string[] {
+  const kind = request.kind ?? 'conanfile';
+  const command = kind === 'workspace' ? ['workspace', 'super-install']
+    : kind === 'workspacePerPackage' ? ['workspace', 'install']
+      : ['install', request.projectDirectory];
   const args = [
-    'install', request.projectDirectory,
+    ...command,
     '-pr:h', request.hostProfile,
     '-pr:b', request.buildProfile,
     // Put the profile name into cmake_layout's build folder and preset names
@@ -35,9 +60,13 @@ export function buildInstallArguments(request: ConanInstallRequest): string[] {
     '-c', `tools.cmake.cmaketoolchain:generator=${request.generator ?? 'Ninja'}`,
     // CMakeUserPresets.json is written once after all profiles, so CMake Tools reloads once.
     '-c', 'tools.cmake.cmaketoolchain:user_presets=',
-    // The JSON graph on stdout reports where the presets were generated.
-    '--format=json',
   ];
+
+  // The JSON graph on stdout reports where the presets were generated. 'conan workspace install'
+  // has no --format; its log names each package's generators folder instead.
+  if (kind !== 'workspacePerPackage') {
+    args.push('--format=json');
+  }
 
   if (request.buildMissing ?? true) {
     args.push('--build=missing');
@@ -86,15 +115,48 @@ export class ConanCli {
     return result.stdout.trim();
   }
 
-  /** Runs the install. Conan's log goes to `onLine`; the JSON graph on stdout is parsed. */
+  /** Conan's version (`conan --version`), or undefined if its output isn't understood. */
+  async version(signal?: AbortSignal): Promise<ConanVersion | undefined> {
+    const result = await runProcess(this.executable, ['--version'], { cwd: this.workingDirectory, signal });
+    if (result.exitCode !== 0) {
+      throw new Error(`'conan --version' failed with exit code ${result.exitCode}.`);
+    }
+
+    return parseVersion(result.stdout);
+  }
+
+  /**
+   * The folders of the workspace's packages (`conan workspace info`, run in `workingDirectory`), as
+   * full paths. Conan reports them even when conanws.py computes them.
+   */
+  async workspacePackageFolders(signal?: AbortSignal): Promise<string[]> {
+    const result = await runProcess(this.executable, ['workspace', 'info', '--format=json'], { cwd: this.workingDirectory, signal });
+    const folders = result.exitCode === 0 ? parseWorkspacePackageFolders(result.stdout) : undefined;
+    if (!folders) {
+      throw new Error(`'conan workspace info' failed with exit code ${result.exitCode}.`);
+    }
+
+    return folders;
+  }
+
+  /**
+   * Runs the install. Conan's log goes to `onLine`; the JSON graph on stdout is parsed. For a
+   * workspace whose packages build separately, the presets come from the log, and there is no CMake
+   * usage because each package has its own.
+   */
   async install(request: ConanInstallRequest, onLine: (line: string) => void, signal?: AbortSignal): Promise<ProfileInstallResult> {
     const tail = new OutputTail();
     const usage = new CMakeUsageCollector();
+    const generatorsFolders: string[] = [];
     const result = await runProcess(this.executable, buildInstallArguments(request), {
       cwd: request.projectDirectory,
       onLine: line => {
         tail.add(line);
         usage.add(line);
+        const folder = parseGeneratorsFolderLine(line);
+        if (folder !== undefined) {
+          generatorsFolders.push(folder);
+        }
         onLine(line);
       },
       streamStdout: false,
@@ -102,14 +164,22 @@ export class ConanCli {
     });
 
     if (result.exitCode !== 0) {
-      return { profile: request.hostProfile, exitCode: result.exitCode, errorOutput: tail.text() };
+      return { profile: request.hostProfile, exitCode: result.exitCode, presetsFiles: [], errorOutput: tail.text() };
+    }
+
+    if (request.kind === 'workspacePerPackage') {
+      return {
+        profile: request.hostProfile,
+        exitCode: result.exitCode,
+        presetsFiles: uniquePaths(generatorsFolders.map(folder => path.join(folder, 'CMakePresets.json'))),
+      };
     }
 
     const generatorsFolder = parseGeneratorsFolder(result.stdout);
     return {
       profile: request.hostProfile,
       exitCode: result.exitCode,
-      presetsFile: generatorsFolder ? path.join(generatorsFolder, 'CMakePresets.json') : undefined,
+      presetsFiles: generatorsFolder ? [path.join(generatorsFolder, 'CMakePresets.json')] : [],
       cmakeUsage: usage.result(),
     };
   }
@@ -120,6 +190,65 @@ export function parseProfileList(json: string): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [];
 }
 
+/** Reads "Conan version 2.35.0" (`conan --version`). */
+export function parseVersion(output: string): ConanVersion | undefined {
+  const match = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(output);
+  return match
+    ? { major: Number(match[1]), minor: Number(match[2]), patch: match[3] ? Number(match[3]) : 0 }
+    : undefined;
+}
+
+/** "2.35.0". */
+export function formatVersion(version: ConanVersion): string {
+  return `${version.major}.${version.minor}.${version.patch}`;
+}
+
+/** Negative if `a` is older than `b`, 0 if they're the same, positive if newer. */
+export function compareVersions(a: ConanVersion, b: ConanVersion): number {
+  return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
+}
+
+/**
+ * Reads the package folders from `conan workspace info --format=json`:
+ * `{ "folder": "<root>", "packages": [ { "path": "liba", "ref": "liba/0.1" } ] }`, where a path is
+ * relative to the root unless it's absolute. Undefined if the output isn't understood.
+ */
+export function parseWorkspacePackageFolders(json: string): string[] | undefined {
+  try {
+    const info = JSON.parse(json);
+    const root: unknown = info?.folder;
+    if (typeof root !== 'string') {
+      return undefined;
+    }
+
+    const packages: unknown = info.packages;
+    return (Array.isArray(packages) ? packages : [])
+      .map(item => item?.path)
+      .filter((folder): folder is string => typeof folder === 'string' && folder !== '')
+      .map(folder => path.resolve(root, folder));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Reads "Generators folder: <path>", which Conan logs as each install generates. In the log of
+ * `conan workspace install` there is one for each package, in the order they install. Conan 2.35
+ * logs it unscoped; a "conanfile.py (pkg/1.0): " scope before it is accepted too.
+ */
+export function parseGeneratorsFolderLine(line: string): string | undefined {
+  const prefix = 'Generators folder:';
+  const text = stripEscapes(line).trim();
+  const scoped = text.indexOf(': ' + prefix);
+  const start = text.startsWith(prefix) ? 0 : scoped >= 0 ? scoped + 2 : -1;
+  if (start < 0) {
+    return undefined;
+  }
+
+  const folder = text.slice(start + prefix.length).trim();
+  return folder.length > 0 ? folder : undefined;
+}
+
 /** Reads the consumer's (node "0") generators folder from `conan install --format=json`. */
 export function parseGeneratorsFolder(json: string): string | undefined {
   try {
@@ -128,4 +257,19 @@ export function parseGeneratorsFolder(json: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** `files` with each path once, comparing case-insensitively on Windows; first occurrence wins. */
+export function uniquePaths(files: readonly string[]): string[] {
+  const seen = new Set<string>();
+  return files.filter(file => {
+    const key = pathKey(file);
+    return seen.has(key) ? false : (seen.add(key), true);
+  });
+}
+
+/** A key for comparing paths: resolved, and lower-cased on Windows. */
+export function pathKey(file: string): string {
+  const resolved = path.resolve(file);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }

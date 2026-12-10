@@ -14,6 +14,11 @@ const FIND_PACKAGE = 'find_package(';
 const TARGET_LINK_LIBRARIES = 'target_link_libraries(';
 const ESCAPES = /\x1B\[[0-9;]*[A-Za-z]/g;
 
+/** `line` without terminal colour codes, which Conan may print even with NO_COLOR set. */
+export function stripEscapes(line: string): string {
+  return line.replace(ESCAPES, '');
+}
+
 /**
  * Picks the CMakeDeps summary out of `conan install`'s log as it streams:
  *
@@ -32,7 +37,7 @@ export class CMakeUsageCollector {
   private inSummary = false;
 
   add(line: string): void {
-    line = line.replace(ESCAPES, '');
+    line = stripEscapes(line);
     if (line.includes(HEADER)) {
       this.inSummary = true;
       return;

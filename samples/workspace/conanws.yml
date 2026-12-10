@@ -1,0 +1,6 @@
+# The workspace's packages, in the order they build: app uses banner.
+packages:
+  - path: banner
+    ref: banner/0.1
+  - path: app
+    ref: app/0.1
