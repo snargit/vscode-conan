@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import { asSpelledFrom } from './core/conanCli';
 import { OutputTail } from './core/outputTail';
 import { FolderStateStore } from './core/settings';
 import {
@@ -214,7 +215,8 @@ export class CMakeToolsPackageBuilder implements PackageBuilder {
       const project = await this.api.getProject(vscode.Uri.file(configuration.folder));
       const buildDirectory = project?.configurePreset?.name === name ? await project.getBuildDirectory() : undefined;
       // getProject falls back to an enclosing project, so check that it's really this package's.
-      if (project && buildDirectory && samePath(buildDirectory, configuration.binaryDirectory)) {
+      // CMake Tools takes the build folder from the preset, which may go through the real path.
+      if (project && buildDirectory && samePath(asSpelledFrom(configuration.folder, buildDirectory), configuration.binaryDirectory)) {
         if (!project.configureWithResult || !project.buildWithResult) {
           return problem("This version of CMake Tools can't build on request. Update CMake Tools, then build the workspace again.");
         }

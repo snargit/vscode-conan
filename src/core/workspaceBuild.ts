@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { pathKey } from './conanCli';
+import { asSpelledFrom, pathKey } from './conanCli';
 import { ConanProject } from './conanProject';
 import { presetFolders } from './dependencySync';
 import { FolderStateStore } from './settings';
@@ -132,7 +132,8 @@ export function findConfiguration(folder: string, configurePreset: string): Pack
       folder,
       configurePreset,
       buildPreset,
-      binaryDirectory: path.resolve(folder, binaryDir.split('${sourceDir}').join(folder)),
+      // Conan writes an absolute binaryDir through the folder's real path (see asSpelledFrom).
+      binaryDirectory: asSpelledFrom(folder, path.resolve(folder, binaryDir.split('${sourceDir}').join(folder))),
     };
   }
 

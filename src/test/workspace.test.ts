@@ -258,6 +258,19 @@ describe('workspace packages', () => {
     assert.equal(findConfiguration(path.join(dir.path, 'missing'), 'conan-default-release'), undefined);
   }));
 
+  it("spell the build folder through the package folder as opened, not its real path", () => withTempDirectory(dir => {
+    const real = path.join(dir.path, 'real');
+    fs.mkdirSync(real);
+    const link = path.join(dir.path, 'link');
+    fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+    // Conan writes an absolute binaryDir through the real path.
+    const presets = dir.write('real/build/Release/generators/CMakePresets.json', JSON.stringify({
+      configurePresets: [{ name: 'conan-release', binaryDir: path.join(fs.realpathSync.native(link), 'build', 'Release') }],
+    }));
+    writeUserPresets(link, [path.join(link, path.relative(real, presets))]);
+    assert.equal(findConfiguration(link, 'conan-release')?.binaryDirectory, path.join(link, 'build', 'Release'));
+  }));
+
   it('report which packages have no build files', () => withTempDirectory(async dir => {
     const { project, store, folders } = await perPackageWorkspace(dir, { liba: ['p'], app: ['p'] });
     assert.deepEqual(unconfiguredPackages(project, store, 'p'), folders);
