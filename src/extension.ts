@@ -14,6 +14,8 @@ interface CommandArgs {
   buildProfile?: string;
   /** For conan.buildWorkspace: the configure preset to build the packages with. */
   preset?: string;
+  /** For conan.logIn: the Conan remote to log in to. There is no password argument. */
+  remote?: string;
 }
 
 export function activate(context: vscode.ExtensionContext): void {
@@ -38,6 +40,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('conan.buildWorkspace', (args?: CommandArgs) => args
       ? withoutUi(() => controller.buildWorkspace(controller.resolveFolder(args.folder), args.preset))
       : controller.buildWorkspaceInteractive()),
+    // With a remote, opens the log-in prompt for that remote and returns the outcome. The user types
+    // the password into the prompt, and the caller never gets it.
+    vscode.commands.registerCommand('conan.logIn', (args?: CommandArgs) => args?.remote
+      ? withoutUi(async () => controller.logIn(await controller.logInFolder(args.folder), args.remote!))
+      : controller.logInInteractive()),
+    // Interactive only, and it always asks the user first, so that automation cannot log out.
+    vscode.commands.registerCommand('conan.logOut', () => controller.logOutInteractive()),
 
     ...registerTools(controller),
     new ExternalCallers(controller, output),

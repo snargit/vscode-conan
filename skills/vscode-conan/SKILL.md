@@ -7,7 +7,8 @@ description: >-
   Conan dependencies, changing conanfile options, conan.lock or conandata.yml, editing a
   workspace's packages, choosing Conan profiles, installing dependencies, building a workspace
   whose packages build separately, or when CMake Tools has no conan-* configure presets or
-  configures without the Conan toolchain. Installs and workspace builds go through the extension
+  configures without the Conan toolchain, or when an install fails because a Conan remote needs a
+  log-in. Installs and workspace builds go through the extension
   (its conan_* tools, or this skill's script) instead of running conan install in a terminal.
 license: MIT
 ---
@@ -40,11 +41,12 @@ does nothing, and this skill doesn't apply.
 | `selectProfiles` | host profiles, build profile (optional) | Saves the profiles to install for, checked against `conan profile list`. Doesn't install. |
 | `installDependencies` | `force` (optional) | Installs for the selected profiles, waiting for any install already running, then has CMake Tools configure. Skips the install when nothing has changed, unless forced. |
 | `buildWorkspace` | `preset` (optional) | Only when `kind` is `workspacePerPackage`: installs if out of date, then configures (where needed) and builds every package through CMake Tools, dependencies first. Without `preset`, builds the configure preset selected in CMake Tools, or the only one. |
+| `logIn` | `remote` | Opens VS Code's log-in prompt for a Conan remote. The user types the user name and the password there, and you never get the password. Does not install again. See [Remotes that need a log-in](#remotes-that-need-a-log-in). |
 
 Pick the first of these ways to run them that you have:
 
 1. **The extension's tools**, `conan_getStatus`, `conan_listProfiles`, `conan_selectProfiles`,
-   `conan_installDependencies` and `conan_buildWorkspace`. Agents in VS Code's chat, such as
+   `conan_installDependencies`, `conan_buildWorkspace` and `conan_logIn`. Agents in VS Code's chat, such as
    Copilot agent mode, have them. VS Code may ask the user to confirm the ones that change
    anything.
 2. **This skill's script**, from a terminal on the machine VS Code's extensions run on (for a
@@ -56,17 +58,18 @@ Pick the first of these ways to run them that you have:
    node scripts/vscode-conan.mjs selectProfiles --host default --host debug --build default --folder <project folder>
    node scripts/vscode-conan.mjs installDependencies [--force] --folder <project folder>
    node scripts/vscode-conan.mjs buildWorkspace [--preset <configure preset>] --folder <project folder>
+   node scripts/vscode-conan.mjs logIn --remote <remote> --folder <project folder>
    ```
 
    `--folder` defaults to the current directory, and can be anywhere inside the workspace folder.
    The script finds the VS Code window that has the folder open, runs the operation there and
    prints the result as JSON. It exits with 0 if the operation succeeded, 1 if it failed (see
    `error`, an install `outcome` of `partiallyFailed`, `userPresetsNotOwned` or `conanTooOld`, or
-   a workspace build that didn't succeed), and 2 if it couldn't reach VS Code: the folder isn't
+   a workspace build that didn't succeed, or a log-in that the user cancelled), and 2 if it couldn't reach VS Code: the folder isn't
    open in VS Code, the extension isn't installed, or the user turned off its
    `conan.allowExternalCallers` setting.
 3. **Neither.** Ask the user to run **Conan: Install Dependencies** (or **Conan: Select
-   Profiles...**, or **Conan: Build Workspace**) from VS Code's Command Palette. The outcome is in
+   Profiles...**, **Conan: Build Workspace**, or **Conan: Log In to Remote...**) from VS Code's Command Palette. The outcome is in
    the **Conan** output channel.
 
 ## Reading results
@@ -81,6 +84,10 @@ A failed call returns `{ "error": "<message>" }`, worded so you can correct the 
   `partiallyFailed`, `userPresetsNotOwned` or `conanTooOld`. It also has `profiles` (the ones
   Conan ran for), `configurePresets`, and `configuredPreset` (the preset CMake Tools configured).
   Each profile has `succeeded`, plus `errorOutput` (the end of Conan's output) when it failed.
+  If a remote stopped the install, the profile also has `authentication`, with `remote`,
+  `problem` (`logInNeeded`, `wrongCredentials` or `permissionDenied`) and sometimes `user`.
+- **Log-in report** (`logIn`): `remote`, `outcome` (`loggedIn`, or `cancelled` when the user
+  closed the prompt) and `user`. It never has a password or a token.
 - **Build report** (`buildWorkspace`): `succeeded`, `configurePreset`, `install` (the install
   report of the install that ran first) and `packages` in build order. Each package has `path`,
   `outcome` (`built`, `failed`, `notBuilt` after an earlier failure, or `noConfiguration`) and
@@ -225,12 +232,43 @@ Don't edit these by hand. The extension rewrites them or relies on them:
 - For a `workspacePerPackage` folder, `cmake.sourceDirectory` in the same file, which lists the
   packages for CMake Tools.
 
+## Remotes that need a log-in
+
+The extension runs Conan non-interactively, so Conan cannot ask for a user name or a password. If
+a remote needs a log-in, the install fails immediately. The failed profile has `authentication`,
+and a hint tells you what to do.
+
+**Never ask the user for a password or a token.** Do not put a password on a command line, in an
+environment variable, in a file or in a message. Do not run `conan remote login` yourself, and do
+not read or edit `credentials.json` in the Conan home, because it can contain passwords.
+
+When `problem` is `logInNeeded`, do these steps:
+
+1. Tell the user that the remote needs a log-in, and that VS Code will show a log-in prompt.
+2. Run `logIn` with the `remote` from `authentication`.
+3. The user types the user name and the password into the prompt. You do not get the password.
+4. If `outcome` is `loggedIn`, run `installDependencies` again.
+5. If `outcome` is `cancelled`, ask the user before you run `logIn` again.
+
+When `problem` is `wrongCredentials`, Conan got credentials without a prompt and the remote
+rejected them. The credentials came from a `CONAN_LOGIN_USERNAME` or `CONAN_PASSWORD` environment
+variable, from `credentials.json`, or from an authentication plug-in. Ask the user to correct or
+remove them. Then do the steps for `logInNeeded`.
+
+When `problem` is `permissionDenied`, the remote accepted the user, but the user has no permission
+for the package. Ask the user to get permission, or to log in as a different user.
+
+The user can also log in without you: with **Log In...** on the notification (which installs
+again), with **Conan: Log In to Remote...**, or with `conan remote login <remote>` in their own
+terminal. Only the user can log out, with **Conan: Log Out of Remote...**.
+
 ## When something's wrong
 
 | Symptom | What to do |
 | --- | --- |
 | No `conan_*` tools, and the script exits with 2 | The folder isn't open in VS Code, the extension isn't installed, or `conan.allowExternalCallers` is off. Ask the user. Don't fall back to `conan install` while the extension manages the folder. |
 | No profiles selected | Select profiles from `availableProfiles`, then install. |
+| A profile failed with `authentication` | A remote needs a log-in, or rejected the credentials. See [Remotes that need a log-in](#remotes-that-need-a-log-in). Never ask for a password. |
 | A profile failed (`partiallyFailed`) | Read its `errorOutput`, fix the cause in the conanfile or profile, and install again. |
 | `Invalid setting` / `compiler.version` errors | The profile doesn't match an installed compiler or a valid setting. Fix the profile (ask the user if it's theirs), then install. |
 | `Couldn't run Conan` | Conan 2 isn't on the PATH VS Code started with, and `conan.executable` doesn't point to it. Tell the user. |

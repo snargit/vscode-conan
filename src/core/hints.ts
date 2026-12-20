@@ -4,12 +4,13 @@
  * them, so an agent can act on a hint without a lookup.
  */
 
+import { AuthFailure } from './conanAuth';
 import { ConanProjectKind } from './conanProject';
 
 /** How the caller reached the extension, which decides how hints name the operations. */
 export type Caller = 'tool' | 'command' | 'script';
 
-export type Operation = 'getStatus' | 'listProfiles' | 'selectProfiles' | 'installDependencies' | 'buildWorkspace';
+export type Operation = 'getStatus' | 'listProfiles' | 'selectProfiles' | 'installDependencies' | 'buildWorkspace' | 'logIn';
 
 /** `installDependencies` as the caller knows it: the conan_installDependencies tool, the conan.installDependencies command, or the script's operation. */
 export function operationName(caller: Caller, operation: Operation): string {
@@ -27,6 +28,62 @@ function presetArgument(caller: Caller): string {
     case 'command': return 'as the preset argument';
     case 'script': return 'as --preset <name>';
   }
+}
+
+/** The logIn operation for `remote`, as the caller runs it. */
+function logInCall(caller: Caller, remote: string): string {
+  switch (caller) {
+    case 'tool': return `conan_logIn with remote "${remote}"`;
+    case 'command': return `the conan.logIn command with { remote: "${remote}" }`;
+    case 'script': return `the script's logIn --remote ${remote}`;
+  }
+}
+
+const NO_PASSWORD = "Do not ask the user for a password or token, and do not run 'conan remote login' yourself. "
+  + "The user must type the password only into VS Code's log-in prompt or into Conan's own prompt in a terminal. ";
+
+/** What to do when a remote stopped an install. Only the user can log in. */
+export function authFailedHint(failure: AuthFailure, caller: Caller): string {
+  const remote = failure.remote;
+  const logIn = `Run ${logInCall(caller, remote)} to open the log-in prompt in VS Code, and tell the user to type the password there. `
+    + 'Or the user can select "Log In..." on the notification, or run "Conan: Log In to Remote..." from the Command Palette. ';
+  const again = `Then run ${operationName(caller, 'installDependencies')} again.`;
+  switch (failure.problem) {
+    case 'wrongCredentials':
+      return `Remote '${remote}' rejected the credentials that Conan got without a prompt `
+        + '(from a CONAN_LOGIN_USERNAME or CONAN_PASSWORD environment variable, credentials.json in the Conan home, or an authentication plug-in). '
+        + NO_PASSWORD + 'Ask the user to correct those credentials, or to remove them and log in again. ' + logIn + again;
+    case 'permissionDenied':
+      return `Remote '${remote}' denied permission to ${failure.user ? `user '${failure.user}'` : 'the user'}. `
+        + NO_PASSWORD + 'Ask the user to get permission, or to log in as another user. ' + logIn + again;
+    default:
+      return `Remote '${remote}' needs a log-in, and this extension runs Conan non-interactively, so Conan could not ask for one. `
+        + NO_PASSWORD + 'Ask the user to log in. ' + logIn
+        + `In a terminal in the project folder, 'conan remote login ${remote}' also works. ` + again;
+  }
+}
+
+/** One hint for each remote and problem, in the order that they occur. */
+export function authFailedHints(failures: readonly AuthFailure[], caller: Caller): string[] {
+  const seen = new Set<string>();
+  return failures.flatMap(failure => {
+    const key = `${failure.remote}\0${failure.problem}`;
+    return seen.has(key) ? [] : (seen.add(key), [authFailedHint(failure, caller)]);
+  });
+}
+
+export function loggedInHint(remote: string, caller: Caller): string {
+  return `Conan is logged in to remote '${remote}'. Run ${operationName(caller, 'installDependencies')} again to install the dependencies that the remote stopped.`;
+}
+
+export function logInCancelledHint(remote: string, caller: Caller): string {
+  return `The user closed the log-in prompt for remote '${remote}' without a log-in. ` + NO_PASSWORD
+    + `Ask the user if they want to log in, and run ${logInCall(caller, remote)} again only if they agree.`;
+}
+
+export function noSuchRemoteMessage(remote: string, remotes: readonly string[]): string {
+  return `Conan has no remote '${remote}'. `
+    + (remotes.length > 0 ? `The remotes are: ${remotes.join(', ')}.` : 'The Conan home has no remotes.');
 }
 
 /** What decides the layout hint: the project's kind and what its conanfile or conanws.py appears to have. */
@@ -101,7 +158,7 @@ export function statusHints(facts: StatusFacts, caller: Caller): string[] | unde
 
 export interface InstallFacts extends LayoutFacts {
   readonly outcome: 'upToDate' | 'installed' | 'partiallyFailed' | 'userPresetsNotOwned' | 'conanTooOld';
-  readonly profiles: ReadonlyArray<{ readonly profile: string; readonly succeeded: boolean; readonly hasPresets: boolean }>;
+  readonly profiles: ReadonlyArray<{ readonly profile: string; readonly succeeded: boolean; readonly hasPresets: boolean; readonly authFailure?: AuthFailure }>;
   readonly configurePresets: readonly string[];
   /** The preset CMake Tools was configured with (for a per-package workspace, selected in it), if any. */
   readonly configuredPreset?: string;
@@ -130,6 +187,8 @@ export function installHints(facts: InstallFacts, caller: Caller): string[] | un
       + 'Profiles that succeeded have current presets, and a failed one keeps those of its last successful install. '
       + `Fix the cause, then run ${install} again.`);
   }
+
+  hints.push(...authFailedHints(facts.profiles.flatMap(p => p.authFailure ? [p.authFailure] : []), caller));
 
   // Without a root conanfile there are no presets to expect; the layout hint explains why.
   const withoutPresets = facts.profiles.filter(p => p.succeeded && !p.hasPresets).map(p => p.profile);

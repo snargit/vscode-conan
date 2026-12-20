@@ -12,7 +12,10 @@ import {
   selectConanPreset,
 } from './cmakeTools';
 import { CMakeUsage, cmakeUsageOf } from './core/cmakeUsage';
+import { AuthFailure, AuthProblem, describeAuthFailure } from './core/conanAuth';
 import { ConanCli, formatVersion } from './core/conanCli';
+import { ConanLoginResult, credentialFiles } from './core/conanLogin';
+import { ConanRemote, isUnencrypted } from './core/conanRemote';
 import { ConanProject, ConanProjectKind, findConanProject, isConanCMakeProject, isWorkspace, PROJECT_REQUIREMENT } from './core/conanProject';
 import {
   currentConfigurePresetNames,
@@ -23,7 +26,17 @@ import {
   syncDependencies,
 } from './core/dependencySync';
 import { ChangeWatcher } from './changeWatcher';
-import { buildHints, Caller, installHints, layoutHint, operationName, statusHints } from './core/hints';
+import {
+  buildHints,
+  Caller,
+  installHints,
+  layoutHint,
+  loggedInHint,
+  logInCancelledHint,
+  noSuchRemoteMessage,
+  operationName,
+  statusHints,
+} from './core/hints';
 import { ProfileChoice, validateProfileChoice } from './core/profileChoice';
 import { FolderStateStore } from './core/settings';
 import { relativePath } from './core/userPresetsFile';
@@ -85,6 +98,11 @@ export interface InstallReport {
     exitCode: number;
     /** For a failed profile, the end of Conan's output, where it reports the error. */
     errorOutput?: string;
+    /**
+     * For a profile that failed because a remote needs a log-in, rejected the credentials or denied
+     * permission: the remote and the problem. It never has a password.
+     */
+    authentication?: { remote: string; problem: AuthProblem; user?: string };
   }>;
   readonly configurePresets: readonly string[];
   /**
@@ -120,6 +138,19 @@ export interface BuildReport {
   readonly hints?: readonly string[];
 }
 
+/**
+ * The result of a log-in that the extension asked the user for. It never has a password or a token:
+ * the user types the password into VS Code's prompt, and only Conan gets it.
+ */
+export interface LogInReport {
+  readonly remote: string;
+  /** 'loggedIn', or 'cancelled' if the user closed the prompt. */
+  readonly outcome: 'loggedIn' | 'cancelled';
+  /** The user that Conan is logged in as. */
+  readonly user?: string;
+  readonly hints?: readonly string[];
+}
+
 /** How Build Workspace chooses its configure preset, if the caller didn't name one and there's a choice. */
 interface PresetChoice {
   /** The preset the caller asked for. */
@@ -133,6 +164,9 @@ const INSTALL_NOW = 'Install Now';
 const ALWAYS_INSTALL = 'Always Install Automatically';
 const NOT_NOW = 'Not now';
 const BUILD_WORKSPACE = 'Build Workspace';
+const LOG_IN = 'Log In...';
+const TRY_AGAIN = 'Try Again';
+const LOG_OUT = 'Log Out';
 
 /**
  * Keeps each managed folder's Conan dependencies installed ahead of CMake Tools. The public methods
@@ -148,6 +182,10 @@ export class ConanController {
   private readonly recheckAfterInstall = new Set<string>();
   /** Folders with an out-of-date prompt showing, so changes don't stack prompts. */
   private readonly prompting = new Set<string>();
+  /** Remotes with a log-in prompt showing, by Conan home folder and remote. */
+  private readonly loggingIn = new Set<string>();
+  /** Remotes with a "Log In..." notification showing, by workspace folder and remote. */
+  private readonly logInOffers = new Set<string>();
   readonly watcher: ChangeWatcher;
 
   constructor(private readonly store: FolderStateStore, private readonly output: vscode.OutputChannel) {
@@ -651,6 +689,7 @@ export class ConanController {
         succeeded: p.exitCode === 0,
         exitCode: p.exitCode,
         errorOutput: p.exitCode === 0 ? undefined : p.errorOutput,
+        ...(p.exitCode !== 0 && p.authFailure ? { authentication: { ...p.authFailure } } : {}),
       })),
       configurePresets: result.configurePresetNames,
       configuredPreset,
@@ -664,6 +703,7 @@ export class ConanController {
           profile: p.profile,
           succeeded: p.exitCode === 0,
           hasPresets: p.presetsFiles.some(file => fs.existsSync(file)),
+          ...(p.exitCode !== 0 && p.authFailure ? { authFailure: p.authFailure } : {}),
         })),
         configurePresets: result.configurePresetNames,
         configuredPreset,
@@ -830,11 +870,17 @@ export class ConanController {
     for (const profile of result.profiles) {
       this.output.appendLine(profile.exitCode === 0
         ? `  ${profile.profile}: succeeded`
-        : `  ${profile.profile}: FAILED (exit code ${profile.exitCode})`);
+        : `  ${profile.profile}: FAILED (exit code ${profile.exitCode}`
+          + (profile.authFailure ? `, ${describeAuthFailure(profile.authFailure)})` : ')'));
     }
 
     const failed = result.profiles.filter(profile => profile.exitCode !== 0).length;
-    if (failed > 0) {
+    const authFailures = result.profiles.flatMap(p => p.exitCode !== 0 && p.authFailure ? [p.authFailure] : []);
+    for (const failure of uniqueByRemote(authFailures)) {
+      void this.offerLogIn(folder, failure);
+    }
+
+    if (failed > authFailures.length) {
       void vscode.window.showErrorMessage(
         `Conan: ${failed} of ${result.profiles.length} profile(s) failed for ${folder.name}. See the Conan output for details.`);
     } else if (findConanProject(folder.uri.fsPath)?.kind === 'workspacePerPackage' && result.configurePresetNames.length > 0
@@ -847,6 +893,262 @@ export class ConanController {
           void vscode.commands.executeCommand('conan.buildWorkspace');
         }
       });
+    }
+  }
+
+  // ---- Log-in ----------------------------------------------------------------------------------
+
+  /**
+   * Asks the user to log in to `remote`, in VS Code's prompts. This backs the agent tool, the
+   * command's argument form and the script. The caller cannot give a password and never gets one:
+   * the user types it into the prompt, and only Conan gets it. `folder` decides the Conan home,
+   * through a .conanrc in it.
+   */
+  async logIn(
+    folder: vscode.WorkspaceFolder | undefined,
+    remote: string,
+    caller: Caller = 'command',
+    cancellation?: vscode.CancellationToken,
+  ): Promise<LogInReport> {
+    const remotes = await this.cli(folder).listRemotes();
+    const target = remotes.find(r => r.name === remote);
+    if (!target) {
+      throw new ConanRequestError(noSuchRemoteMessage(remote, remotes.map(r => r.name)));
+    }
+
+    const result = await this.promptLogIn(folder, target, cancellation);
+    return result
+      ? { remote, outcome: 'loggedIn', ...(result.user ? { user: result.user } : {}), hints: [loggedInHint(remote, caller)] }
+      : { remote, outcome: 'cancelled', hints: [logInCancelledHint(remote, caller)] };
+  }
+
+  /**
+   * The folder whose Conan home a log-in uses: the folder for `spec`, or with no spec, the managed
+   * folder if all of them use the same Conan home. Undefined if no managed folder is open: then
+   * Conan uses its default home.
+   */
+  async logInFolder(spec?: string | vscode.Uri): Promise<vscode.WorkspaceFolder | undefined> {
+    if (spec !== undefined && spec !== '') {
+      return this.resolveFolder(spec);
+    }
+
+    const managed = this.managedFolders();
+    if (managed.length <= 1) {
+      return managed[0];
+    }
+
+    const homes = await Promise.all(managed.map(folder => this.cli(folder).configHome().catch(() => undefined)));
+    if (homes.every(home => home !== undefined && samePath(home, homes[0]!))) {
+      return managed[0];
+    }
+
+    throw new ConanRequestError('Several Conan CMake projects are open, and they use different Conan homes; specify the folder. '
+      + `Open projects: ${describeFolders(managed)}.`);
+  }
+
+  /** "Conan: Log In to Remote..." from the UI. */
+  async logInInteractive(): Promise<void> {
+    try {
+      const picked = await this.pickRemote('Choose the Conan remote to log in to', () => true, 'The Conan home has no remotes.');
+      if (picked) {
+        await this.promptLogIn(picked.folder, picked.remote);
+      }
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /** "Conan: Log Out of Remote..." from the UI. It always asks the user first. Automation cannot log out. */
+  async logOutInteractive(): Promise<void> {
+    try {
+      const picked = await this.pickRemote('Choose the Conan remote to log out of',
+        remote => remote.user !== undefined || remote.authenticated, 'Conan has no user for any remote, so there is nothing to log out of.');
+      if (!picked) {
+        return;
+      }
+
+      const { folder, remote } = picked;
+      const choice = await vscode.window.showWarningMessage(`Log out of the Conan remote '${remote.name}'?`, {
+        modal: true,
+        detail: `Conan deletes its token${remote.user ? ` for ${remote.user}` : ''}. To use the remote again, log in again.`,
+      }, LOG_OUT);
+      if (choice !== LOG_OUT) {
+        return;
+      }
+
+      const result = await vscode.window.withProgress(
+        { location: vscode.ProgressLocation.Notification, title: `Conan: logging out of ${remote.name}` },
+        () => this.cli(folder).logout(remote.name, line => this.output.appendLine(line)));
+      if (result.succeeded) {
+        this.output.appendLine(`Conan is logged out of remote '${remote.name}'.`);
+        void vscode.window.showInformationMessage(`Conan: logged out of ${remote.name}.`);
+      } else {
+        this.output.show(true);
+        void vscode.window.showErrorMessage(`Conan: the log-out of ${remote.name} failed. See the Conan output for details.`);
+      }
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /** The folder for the Conan home, then the remote, from the user. Undefined if the user cancelled. */
+  private async pickRemote(
+    placeHolder: string,
+    filter: (remote: ConanRemote) => boolean,
+    noneMessage: string,
+  ): Promise<{ folder: vscode.WorkspaceFolder | undefined; remote: ConanRemote } | undefined> {
+    let folder: vscode.WorkspaceFolder | undefined;
+    if (this.managedFolders().length > 0) {
+      try {
+        folder = await this.logInFolder();
+      } catch {
+        // The folders use different Conan homes.
+        folder = await this.pickManagedFolder();
+        if (!folder) {
+          return undefined;
+        }
+      }
+    }
+
+    const remotes = (await this.cli(folder).listRemotes()).filter(filter);
+    if (remotes.length === 0) {
+      void vscode.window.showInformationMessage(`Conan: ${noneMessage}`);
+      return undefined;
+    }
+
+    const pick = await vscode.window.showQuickPick(remotes.map(remote => ({
+      label: remote.name,
+      description: remote.url,
+      detail: describeUser(remote) + (remote.enabled ? '' : ' (disabled)'),
+      remote,
+    })), { placeHolder });
+    return pick ? { folder, remote: pick.remote } : undefined;
+  }
+
+  /**
+   * Asks for the user name and the password of `remote`, then logs in. On a failure, offers to try
+   * again. Undefined if the user cancelled. The password stays in this function and in the
+   * environment of the one `conan remote login` process.
+   */
+  private async promptLogIn(
+    folder: vscode.WorkspaceFolder | undefined,
+    remote: ConanRemote,
+    cancellation?: vscode.CancellationToken,
+  ): Promise<ConanLoginResult | undefined> {
+    const cli = this.cli(folder);
+    const home = await cli.configHome().catch(() => undefined);
+    const key = `${home ?? ''}\0${remote.name}`;
+    if (this.loggingIn.has(key)) {
+      throw new ConanRequestError(`A log-in prompt for the Conan remote '${remote.name}' is already open.`);
+    }
+
+    this.loggingIn.add(key);
+    try {
+      const warnings: string[] = [];
+      if (isUnencrypted(remote)) {
+        warnings.push('Warning: the URL uses http, so the password goes to the server without encryption.');
+      }
+      const files = home ? credentialFiles(home) : [];
+      if (files.length > 0) {
+        warnings.push(`Conan reads credentials from ${files.map(file => path.basename(file)).join(' and ')} in its home before this password, `
+          + 'so the log-in can use other credentials.');
+      }
+
+      const title = `Conan: Log In to ${remote.name}`;
+      let user = remote.user ?? '';
+      for (;;) {
+        const name = await vscode.window.showInputBox({
+          title,
+          prompt: `The user name for the Conan remote '${remote.name}' (${remote.url}).`,
+          value: user,
+          ignoreFocusOut: true,
+          validateInput: value => value.trim() === '' ? 'Type a user name.' : undefined,
+        }, cancellation);
+        if (name === undefined) {
+          return undefined;
+        }
+        user = name.trim();
+
+        const password = await vscode.window.showInputBox({
+          title,
+          prompt: [`The password or token for ${user} on the Conan remote '${remote.name}'. Only Conan gets it.`, ...warnings].join(' '),
+          password: true,
+          ignoreFocusOut: true,
+          validateInput: value => value === '' ? 'Type the password or token.' : undefined,
+        }, cancellation);
+        if (password === undefined) {
+          return undefined;
+        }
+
+        let result: ConanLoginResult;
+        try {
+          result = await vscode.window.withProgress(
+            { location: vscode.ProgressLocation.Notification, title: `Conan: logging in to ${remote.name}`, cancellable: true },
+            (_progress, token) => {
+              const abort = new AbortController();
+              token.onCancellationRequested(() => abort.abort());
+              cancellation?.onCancellationRequested(() => abort.abort());
+              return cli.login(remote.name, user, password, line => this.output.appendLine(line), abort.signal);
+            });
+        } catch (error) {
+          if (isAbort(error)) {
+            return undefined;
+          }
+          throw error;
+        }
+
+        if (result.succeeded) {
+          const loggedInAs = result.user ?? user;
+          this.output.appendLine(`Conan is logged in to remote '${remote.name}' as '${loggedInAs}'.`);
+          void vscode.window.showInformationMessage(`Conan: logged in to ${remote.name} as ${loggedInAs}.`);
+          return { ...result, user: loggedInAs };
+        }
+
+        const why = result.authFailure ? describeAuthFailure(result.authFailure) : 'see the Conan output for details';
+        this.output.appendLine(`The log-in to remote '${remote.name}' failed: ${why}.`);
+        this.output.show(true);
+        if (await vscode.window.showErrorMessage(`Conan: the log-in to ${remote.name} failed (${why}).`, TRY_AGAIN) !== TRY_AGAIN) {
+          return undefined;
+        }
+      }
+    } finally {
+      this.loggingIn.delete(key);
+    }
+  }
+
+  /** After an install that a remote stopped: offers a log-in, and after a log-in, installs again. */
+  private async offerLogIn(folder: vscode.WorkspaceFolder, failure: AuthFailure): Promise<void> {
+    const key = `${folder.uri.fsPath}\0${failure.remote}`;
+    if (this.logInOffers.has(key)) {
+      return;
+    }
+
+    let choice: string | undefined;
+    this.logInOffers.add(key);
+    try {
+      choice = await vscode.window.showErrorMessage(`Conan: the install for ${folder.name} failed: ${describeAuthFailure(failure)}.`, LOG_IN);
+    } finally {
+      this.logInOffers.delete(key);
+    }
+    if (choice !== LOG_IN) {
+      return;
+    }
+
+    try {
+      const remotes = await this.cli(folder).listRemotes();
+      const remote = remotes.find(r => r.name === failure.remote);
+      if (!remote) {
+        throw new ConanRequestError(noSuchRemoteMessage(failure.remote, remotes.map(r => r.name)));
+      }
+      if (!await this.promptLogIn(folder, remote)) {
+        return;
+      }
+
+      const project = this.project(folder);
+      await this.whileBusy(project.rootDirectory);
+      await this.sync(folder, project, true);
+    } catch (error) {
+      this.reportError(error);
     }
   }
 
@@ -918,6 +1220,19 @@ function cancelled(): Error {
 
 function isAbort(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
+}
+
+/** The first failure for each remote. */
+function uniqueByRemote(failures: readonly AuthFailure[]): AuthFailure[] {
+  const seen = new Set<string>();
+  return failures.filter(f => seen.has(f.remote) ? false : (seen.add(f.remote), true));
+}
+
+/** How a remote's log-in state shows in a quick pick. */
+function describeUser(remote: ConanRemote): string {
+  return !remote.user ? 'anonymous'
+    : remote.authenticated ? `logged in as ${remote.user}`
+      : `user ${remote.user}, not logged in`;
 }
 
 function describeFolders(folders: readonly vscode.WorkspaceFolder[]): string {

@@ -19,6 +19,10 @@ interface BuildWorkspaceInput extends FolderInput {
   preset?: string;
 }
 
+interface LogInInput extends FolderInput {
+  remote: string;
+}
+
 /**
  * Language model tools, so agents (e.g. Copilot agent mode) can drive the same workflow as the
  * commands. The tools with side effects ask the user to confirm first. Names and input schemas
@@ -83,6 +87,21 @@ export function registerTools(controller: ConanController): vscode.Disposable[] 
       }),
       invoke: (options, token) => run(() =>
         controller.buildWorkspace(controller.resolveFolder(options.input.folder), options.input.preset, token, 'tool')),
+    }),
+
+    // The tool has no password input, and the result has no password: the user types it into VS Code.
+    vscode.lm.registerTool<LogInInput>('conan_logIn', {
+      prepareInvocation: options => ({
+        invocationMessage: `Asking the user to log in to the Conan remote ${options.input.remote}`,
+        confirmationMessages: {
+          title: 'Log in to a Conan remote?',
+          message: new vscode.MarkdownString(
+            `Open VS Code's log-in prompt for the Conan remote \`${options.input.remote}\`. `
+            + 'You type the user name and the password there. Only Conan gets the password: the agent does not.'),
+        },
+      }),
+      invoke: (options, token) => run(async () =>
+        controller.logIn(await controller.logInFolder(options.input.folder), options.input.remote, 'tool', token)),
     }),
   ];
 }

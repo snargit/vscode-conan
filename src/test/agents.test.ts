@@ -324,11 +324,13 @@ describe('the external endpoint and the skill script', () => {
       assert.equal((await runScript(['installDependencies', '--force', '--folder', workspace], env)).code, 0);
       assert.equal((await runScript(['buildWorkspace', '--preset', 'conan-default-release', '--folder', workspace], env)).code, 0);
       assert.equal((await runScript(['buildWorkspace', '--folder', workspace], env)).code, 0);
+      assert.equal((await runScript(['logIn', '--remote', 'corp', '--folder', workspace], env)).code, 0);
       assert.deepEqual(requests.map(r => [r.operation, r.arguments]), [
         ['selectProfiles', { folder: workspace, hostProfiles: ['default', 'debug', 'gcc'], buildProfile: 'default' }],
         ['installDependencies', { folder: workspace, force: true }],
         ['buildWorkspace', { folder: workspace, preset: 'conan-default-release' }],
         ['buildWorkspace', { folder: workspace }],
+        ['logIn', { folder: workspace, remote: 'corp' }],
       ]);
     });
   });
@@ -338,13 +340,16 @@ describe('the external endpoint and the skill script', () => {
       if (request.operation === 'getStatus') {
         throw new Error('No Conan profiles are selected.');
       }
-      return request.operation === 'buildWorkspace' ? { succeeded: false } : { outcome: request.arguments.force ? 'conanTooOld' : 'partiallyFailed' };
+      return request.operation === 'buildWorkspace' ? { succeeded: false }
+        : request.operation === 'logIn' ? { remote: 'corp', outcome: 'cancelled' }
+          : { outcome: request.arguments.force ? 'conanTooOld' : 'partiallyFailed' };
     }, async ({ dir, endpoints, workspace }) => {
       const env = { VSCODE_CONAN_ENDPOINTS_DIR: endpoints };
       assert.deepEqual(await runScript(['getStatus', '--folder', workspace], env), { code: 1, output: { error: 'No Conan profiles are selected.' } });
       assert.equal((await runScript(['installDependencies', '--folder', workspace], env)).code, 1);
       assert.equal((await runScript(['installDependencies', '--force', '--folder', workspace], env)).code, 1);
       assert.equal((await runScript(['buildWorkspace', '--folder', workspace], env)).code, 1);
+      assert.equal((await runScript(['logIn', '--remote', 'corp', '--folder', workspace], env)).code, 1);
 
       const elsewhere = await runScript(['getStatus', '--folder', dir.path], env);
       assert.equal(elsewhere.code, 2);
@@ -356,6 +361,10 @@ describe('the external endpoint and the skill script', () => {
     const { code, output } = await runScript(['selectProfiles'], { VSCODE_CONAN_ENDPOINTS_DIR: path.join(__dirname, 'no-such-dir') });
     assert.equal(code, 1);
     assert.match(String(output.error), /needs at least one --host/);
+
+    const logIn = await runScript(['logIn'], { VSCODE_CONAN_ENDPOINTS_DIR: path.join(__dirname, 'no-such-dir') });
+    assert.equal(logIn.code, 1);
+    assert.match(String(logIn.output.error), /logIn needs --remote/);
   });
 
   it('ignores the endpoint files of exited windows, and is gone once disposed', async () => {

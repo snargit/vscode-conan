@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 
-const TOOLS = ['conan_getStatus', 'conan_listProfiles', 'conan_selectProfiles', 'conan_installDependencies', 'conan_buildWorkspace'];
+const TOOLS = ['conan_getStatus', 'conan_listProfiles', 'conan_selectProfiles', 'conan_installDependencies', 'conan_buildWorkspace', 'conan_logIn'];
 
 // The 'code' launcher doesn't forward the extension host's console, so progress also goes to a log file.
 const LOG = process.env.VSCODE_CONAN_HOST_TEST_LOG;
@@ -73,6 +73,11 @@ async function runSteps(): Promise<void> {
     Promise.resolve(vscode.commands.executeCommand('conan.buildWorkspace', {})),
     /kind is conanfile, one CMake project/);
 
+  step('conan.logIn rejects an unknown remote, without a prompt');
+  await assert.rejects(
+    Promise.resolve(vscode.commands.executeCommand('conan.logIn', { remote: 'no-such-remote' })),
+    /Conan has no remote 'no-such-remote'/);
+
   step('conan.selectProfiles with arguments');
   const selected = await vscode.commands.executeCommand<Record<string, unknown>>('conan.selectProfiles', { hostProfiles: ['default'], folder });
   assert.deepEqual(selected.hostProfiles, ['default']);
@@ -106,6 +111,9 @@ async function runSteps(): Promise<void> {
   const unknown = await runScript(extension.extensionPath, ['selectProfiles', '--host', 'no-such-profile']);
   assert.equal(unknown.code, 1);
   assert.match(String(unknown.output.error), /Unknown Conan profile\(s\): no-such-profile/);
+  const unknownRemote = await runScript(extension.extensionPath, ['logIn', '--remote', 'no-such-remote']);
+  assert.equal(unknownRemote.code, 1);
+  assert.match(String(unknownRemote.output.error), /Conan has no remote 'no-such-remote'/);
 
   step('a conanfile edit is noticed and, with conan.autoInstallOnChange, reinstalled');
   await vscode.workspace.getConfiguration('conan').update('autoInstallOnChange', true, vscode.ConfigurationTarget.Global);

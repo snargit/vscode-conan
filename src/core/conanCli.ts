@@ -1,10 +1,13 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CMakeUsage, CMakeUsageCollector, stripEscapes } from './cmakeUsage';
+import { AuthFailure, AuthFailureDetector, nonInteractive } from './conanAuth';
+import { ConanLoginResult, loginArguments, logoutArguments, otherMatches, parseLoginResult, passwordVariable, redact } from './conanLogin';
 import { ConanProjectKind } from './conanProject';
+import { ConanRemote, parseRemotes } from './conanRemote';
 import { OutputTail } from './outputTail';
 import { preparePresetsLists, presetsListConfValue, presetsListPath, readPresetsList } from './packagePresetsList';
-import { runProcess } from './process';
+import { ProcessResult, runProcess, RunOptions } from './process';
 
 /**
  * Arguments for a single install of one host profile: `conan install`, or for a workspace
@@ -53,6 +56,8 @@ export interface ProfileInstallResult {
   readonly packagePresets?: readonly PackagePresetsFile[];
   /** If the install failed, the end of Conan's output, where it reports the error. */
   readonly errorOutput?: string;
+  /** If the install failed because a remote needs a log-in or rejected the credentials, the remote and the problem. */
+  readonly authFailure?: AuthFailure;
   /** If the install succeeded, the find_package names and targets CMakeDeps reported for the direct dependencies. */
   readonly cmakeUsage?: CMakeUsage;
 }
@@ -100,13 +105,18 @@ export function buildInstallArguments(request: ConanInstallRequest): string[] {
 /**
  * Thin wrapper over the Conan 2 command line. Commands run in `workingDirectory` (the project
  * folder): Conan picks its home, and so its profiles, from a .conanrc in the working directory or
- * any parent before CONAN_HOME and the default ~/.conan2, so the project's own setup applies.
+ * any parent before CONAN_HOME and the default ~/.conan2, so the project's own setup applies. Every
+ * command runs non-interactively (see nonInteractive), because there is no console to type into.
  */
 export class ConanCli {
   constructor(readonly executable: string = 'conan', readonly workingDirectory?: string) {}
 
+  private run(args: readonly string[], options: RunOptions = {}): Promise<ProcessResult> {
+    return runProcess(this.executable, nonInteractive(args), { cwd: this.workingDirectory, ...options });
+  }
+
   async listProfiles(signal?: AbortSignal): Promise<string[]> {
-    const result = await runProcess(this.executable, ['profile', 'list', '--format=json'], { cwd: this.workingDirectory, signal });
+    const result = await this.run(['profile', 'list', '--format=json'], { signal });
     if (result.exitCode !== 0) {
       throw new Error(`'conan profile list' failed with exit code ${result.exitCode}.`);
     }
@@ -119,7 +129,7 @@ export class ConanCli {
    * as JSON text. Rejects if a profile doesn't exist or can't be parsed.
    */
   async showProfiles(hostProfile: string, buildProfile: string, signal?: AbortSignal): Promise<string> {
-    const result = await runProcess(this.executable, ['profile', 'show', '-pr:h', hostProfile, '-pr:b', buildProfile, '--format=json'], { cwd: this.workingDirectory, signal });
+    const result = await this.run(['profile', 'show', '-pr:h', hostProfile, '-pr:b', buildProfile, '--format=json'], { signal });
     if (result.exitCode !== 0) {
       throw new Error(`'conan profile show' failed for profile '${hostProfile}' (exit code ${result.exitCode}).`);
     }
@@ -129,7 +139,7 @@ export class ConanCli {
 
   /** Conan's home folder (`conan config home`), which holds the profiles, as seen from `workingDirectory`. */
   async configHome(signal?: AbortSignal): Promise<string> {
-    const result = await runProcess(this.executable, ['config', 'home'], { cwd: this.workingDirectory, signal });
+    const result = await this.run(['config', 'home'], { signal });
     if (result.exitCode !== 0) {
       throw new Error(`'conan config home' failed with exit code ${result.exitCode}.`);
     }
@@ -139,7 +149,7 @@ export class ConanCli {
 
   /** Conan's version (`conan --version`), or undefined if its output isn't understood. */
   async version(signal?: AbortSignal): Promise<ConanVersion | undefined> {
-    const result = await runProcess(this.executable, ['--version'], { cwd: this.workingDirectory, signal });
+    const result = await this.run(['--version'], { signal });
     if (result.exitCode !== 0) {
       throw new Error(`'conan --version' failed with exit code ${result.exitCode}.`);
     }
@@ -152,13 +162,103 @@ export class ConanCli {
    * full paths. Conan reports them even when conanws.py computes them.
    */
   async workspacePackageFolders(signal?: AbortSignal): Promise<string[]> {
-    const result = await runProcess(this.executable, ['workspace', 'info', '--format=json'], { cwd: this.workingDirectory, signal });
+    const result = await this.run(['workspace', 'info', '--format=json'], { signal });
     const folders = result.exitCode === 0 ? parseWorkspacePackageFolders(result.stdout) : undefined;
     if (!folders) {
       throw new Error(`'conan workspace info' failed with exit code ${result.exitCode}.`);
     }
 
     return folders.map(folder => asSpelledFrom(this.workingDirectory, folder));
+  }
+
+  /**
+   * The remotes in the Conan home, in Conan's order, with the user that Conan has for each one. Both
+   * commands read the Conan home only, and do not connect to the remotes. If Conan cannot list the
+   * users, the remotes have no user.
+   */
+  async listRemotes(signal?: AbortSignal): Promise<ConanRemote[]> {
+    const remotes = await this.run(['remote', 'list', '--format=json'], { signal, streamStdout: false });
+    if (remotes.exitCode !== 0) {
+      throw new Error(`'conan remote list' failed with exit code ${remotes.exitCode}.`);
+    }
+
+    const users = await this.run(['remote', 'list-users', '--format=json'], { signal, streamStdout: false });
+    return parseRemotes(remotes.stdout, users.exitCode === 0 ? users.stdout : undefined);
+  }
+
+  /**
+   * Logs in to `remote` as `user` (`conan remote login`). The password goes to Conan only in the
+   * environment of this one process, never on the command line. If the password occurs in Conan's
+   * log, `onLine` and the result get MASK in its place. Conan keeps a token in the Conan home, not
+   * the password. Rejects if the remote does not exist, or its name also matches another remote.
+   */
+  async login(remote: string, user: string, password: string, onLine?: (line: string) => void, signal?: AbortSignal): Promise<ConanLoginResult> {
+    if (user === '') {
+      throw new Error('A user name is necessary.');
+    }
+    if (password === '') {
+      throw new Error('A password is necessary.');
+    }
+
+    const env = { [passwordVariable(remote)]: password };
+    await this.checkRemote(remote, signal);
+    return this.runLogin(loginArguments(remote, user), remote, env, password, onLine, signal);
+  }
+
+  /** Logs out of `remote` (`conan remote logout`): Conan deletes its token. */
+  async logout(remote: string, onLine?: (line: string) => void, signal?: AbortSignal): Promise<ConanLoginResult> {
+    await this.checkRemote(remote, signal);
+    return this.runLogin(logoutArguments(remote), remote, undefined, undefined, onLine, signal);
+  }
+
+  /** Makes sure that the Conan home has `remote`, and that its pattern matches no other remote. */
+  private async checkRemote(remote: string, signal?: AbortSignal): Promise<void> {
+    const names = (await this.listRemotes(signal)).map(r => r.name);
+    if (!names.includes(remote)) {
+      throw new Error(`The Conan home has no remote '${remote}'.`);
+    }
+
+    const others = otherMatches(names, remote);
+    if (others.length > 0) {
+      throw new Error(`Conan cannot select only the remote '${remote}', because its name also matches '${others.join("', '")}'. Rename one of the remotes.`);
+    }
+  }
+
+  private async runLogin(
+    args: readonly string[],
+    remote: string,
+    env: Readonly<Record<string, string>> | undefined,
+    password: string | undefined,
+    onLine: ((line: string) => void) | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<ConanLoginResult> {
+    const tail = new OutputTail();
+    const auth = new AuthFailureDetector();
+    // The arguments already have -cc core:non_interactive=True, before the "--".
+    const result = await runProcess(this.executable, args, {
+      cwd: this.workingDirectory,
+      env,
+      streamStdout: false,
+      signal,
+      onLine: line => {
+        const safe = redact(line, password);
+        tail.add(safe);
+        auth.add(safe);
+        onLine?.(safe);
+      },
+    });
+
+    if (result.exitCode !== 0) {
+      const authFailure = auth.result;
+      return {
+        succeeded: false,
+        authenticated: false,
+        error: tail.text() || `'conan ${args.slice(0, 2).join(' ')}' failed with exit code ${result.exitCode}.`,
+        ...(authFailure ? { authFailure } : {}),
+      };
+    }
+
+    return { succeeded: true, ...parseLoginResult(redact(result.stdout, password), remote) };
   }
 
   /**
@@ -186,12 +286,14 @@ export class ConanCli {
 
     const tail = new OutputTail();
     const usage = new CMakeUsageCollector();
+    const auth = new AuthFailureDetector();
     const generated: string[] = [];
-    const result = await runProcess(this.executable, buildInstallArguments(request), {
+    const result = await this.run(buildInstallArguments(request), {
       cwd: request.projectDirectory,
       onLine: line => {
         tail.add(line);
         usage.add(line);
+        auth.add(line);
         const file = perPackage ? parseGeneratedFileLine(line) : undefined;
         if (file !== undefined) {
           generated.push(asSpelledFrom(request.projectDirectory, file));
@@ -203,7 +305,14 @@ export class ConanCli {
     });
 
     if (result.exitCode !== 0) {
-      return { profile: request.hostProfile, exitCode: result.exitCode, presetsFiles: [], errorOutput: tail.text() };
+      const authFailure = auth.result;
+      return {
+        profile: request.hostProfile,
+        exitCode: result.exitCode,
+        presetsFiles: [],
+        errorOutput: tail.text(),
+        ...(authFailure ? { authFailure } : {}),
+      };
     }
 
     if (perPackage) {

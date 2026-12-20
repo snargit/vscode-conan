@@ -13,12 +13,15 @@
 //   installDependencies [--force]     conan install per selected profile, then CMake Tools configures
 //   buildWorkspace [--preset <name>]  for a Conan workspace whose packages build separately: configures
 //                                     and builds each package through CMake Tools, dependencies first
+//   logIn --remote <name>             opens VS Code's log-in prompt for a Conan remote; the user types
+//                                     the password there, and this script never gets it
 //
 // --folder defaults to the current directory; it may be inside the workspace folder.
-// --timeout <seconds> defaults to 1800 for installDependencies and buildWorkspace, and 120 otherwise.
+// --timeout <seconds> defaults to 1800 for installDependencies, buildWorkspace and logIn, and 120 otherwise.
 //
 // Exit code: 0 the operation succeeded; 1 it failed (an "error", an install whose outcome is
-// partiallyFailed, userPresetsNotOwned or conanTooOld, or a workspace build that didn't succeed);
+// partiallyFailed, userPresetsNotOwned or conanTooOld, a workspace build that didn't succeed, or a
+// log-in that the user cancelled);
 // 2 the extension couldn't be reached.
 //
 // Needs Node.js 18 or later and nothing else. Keep in step with src/core/externalEndpoint.ts.
@@ -28,10 +31,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 const PROTOCOL_VERSION = 1;
-const OPERATIONS = ['getStatus', 'listProfiles', 'selectProfiles', 'installDependencies', 'buildWorkspace'];
-const USAGE = 'Usage: node vscode-conan.mjs <getStatus|listProfiles|selectProfiles|installDependencies|buildWorkspace> '
-  + '[--folder <path>] [--host <profile>]... [--build <profile>] [--force] [--preset <name>] [--timeout <seconds>]';
-const LONG_OPERATIONS = ['installDependencies', 'buildWorkspace'];
+const OPERATIONS = ['getStatus', 'listProfiles', 'selectProfiles', 'installDependencies', 'buildWorkspace', 'logIn'];
+const USAGE = 'Usage: node vscode-conan.mjs <getStatus|listProfiles|selectProfiles|installDependencies|buildWorkspace|logIn> '
+  + '[--folder <path>] [--host <profile>]... [--build <profile>] [--force] [--preset <name>] [--remote <name>] [--timeout <seconds>]';
+// A log-in waits for the user to type into VS Code.
+const LONG_OPERATIONS = ['installDependencies', 'buildWorkspace', 'logIn'];
 
 class Unreachable extends Error {}
 
@@ -51,12 +55,16 @@ try {
   if (options.operation === 'buildWorkspace' && options.preset) {
     args.preset = options.preset;
   }
+  if (options.operation === 'logIn') {
+    args.remote = options.remote;
+  }
 
   const timeout = options.timeout ?? (LONG_OPERATIONS.includes(options.operation) ? 1800 : 120);
   const response = await send(endpoint, { version: PROTOCOL_VERSION, token: endpoint.token, operation: options.operation, arguments: args }, timeout);
   const failed = 'error' in response
     || ['partiallyFailed', 'userPresetsNotOwned', 'conanTooOld'].includes(response.result?.outcome)
-    || response.result?.succeeded === false;
+    || response.result?.succeeded === false
+    || response.result?.outcome === 'cancelled';
   print('error' in response ? { error: response.error } : response.result);
   process.exitCode = failed ? 1 : 0;
 } catch (error) {
@@ -83,6 +91,7 @@ function parseArguments(argv) {
       case '--build': options.build = value(); break;
       case '--force': options.force = true; break;
       case '--preset': options.preset = value(); break;
+      case '--remote': options.remote = value(); break;
       case '--timeout': options.timeout = Number(value()); break;
       default: throw new Error(`Unknown option '${argv[i]}'. ${USAGE}`);
     }
@@ -90,6 +99,9 @@ function parseArguments(argv) {
 
   if (options.operation === 'selectProfiles' && options.hosts.length === 0) {
     throw new Error('selectProfiles needs at least one --host <profile>; getStatus lists availableProfiles.');
+  }
+  if (options.operation === 'logIn' && !options.remote) {
+    throw new Error('logIn needs --remote <name>, the name of a Conan remote.');
   }
   if (options.timeout !== undefined && !(options.timeout > 0)) {
     throw new Error('--timeout must be a number of seconds.');

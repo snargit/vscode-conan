@@ -105,6 +105,58 @@ project-specific Conan home is honoured throughout: profile list, profile show a
 Only a `.conanrc` in the project folder itself is watched. If one in a parent folder changes,
 the next check (on reopen, or the next watched change) picks it up.
 
+### Remotes that need a log-in
+
+The extension runs every `conan` command with `-cc core:non_interactive=True`, and gives Conan no
+input. Thus Conan cannot ask for a user name or a password. If a remote needs a log-in, the
+install fails immediately, and Conan does not wait at a prompt that nobody can see.
+
+When a remote stops an install, an error notification shows the remote and the problem. The
+problem is one of these:
+
+- the remote needs a log-in
+- the remote rejected the credentials that Conan got without a prompt: from a
+  `CONAN_LOGIN_USERNAME` or `CONAN_PASSWORD` environment variable, from `credentials.json` in the
+  Conan home, or from an authentication plug-in
+- the remote denied permission to the user
+
+To log in and install again:
+
+1. On the notification, select **Log In...**.
+2. Type the user name. If Conan has a user name for the remote, the prompt shows it.
+3. Type the password or token. The prompt hides the text.
+4. If the log-in fails, select **Try Again** to type the credentials again.
+
+After the log-in, the extension installs again.
+
+To log in at a different time, run **Conan: Log In to Remote...** from the Command Palette, then
+select the remote. This command does not install again. To log out, run
+**Conan: Log Out of Remote...**, select the remote, then select **Log Out**. Conan deletes its
+token for the remote. In a terminal in the project folder, `conan remote login <remote>` also
+works, because Conan can show its own prompt there.
+
+The two commands use the Conan home of the open Conan CMake projects. If the projects use
+different Conan homes, the command asks for the project first.
+
+The password prompt shows a warning if one of these conditions is true:
+
+- The URL of the remote uses `http`. The password goes to the server without encryption.
+- The Conan home has `credentials.json` or the `auth_remote.py` plug-in. Conan reads them before
+  the password, so the log-in can use other credentials.
+
+The extension keeps the password safe in these ways:
+
+- It gives the password only to the one `conan remote login` process, in the
+  `CONAN_PASSWORD_<REMOTE>` environment variable of that process. The password is not on the
+  command line.
+- It does not write the password to a file, a setting or the Conan output channel.
+- If Conan's output contains the password, the output channel and the error message show
+  `******` in its place.
+- Conan keeps a token in the Conan home, not the password.
+- Agents and other extensions can open the log-in prompt (see
+  [Agents and automation](#agents-and-automation)). They cannot give a password, and they do not
+  get the password that the user types. Only the user can log out.
+
 ### Requirements for the consuming project
 
 - The conanfile must use `cmake_layout` (in `[layout]` or `layout()`). The profile name is added
@@ -222,7 +274,7 @@ Run through a tool, command or the script on such a folder, it fails with a hint
 ## Agents and automation
 
 Everything the commands do can also be done without any UI, by agents and by other extensions.
-There are five operations, reached three ways:
+There are six operations, reached three ways:
 
 | Operation | Agent tool | Command | Skill script |
 | --- | --- | --- | --- |
@@ -231,6 +283,7 @@ There are five operations, reached three ways:
 | Select profiles | `conan_selectProfiles` | `conan.selectProfiles` | `selectProfiles` |
 | Install | `conan_installDependencies` | `conan.installDependencies` | `installDependencies` |
 | Build a workspace | `conan_buildWorkspace` | `conan.buildWorkspace` | `buildWorkspace` |
+| Log in to a remote | `conan_logIn` | `conan.logIn` | `logIn` |
 
 ### Agent skill
 
@@ -267,13 +320,19 @@ Copilot agent mode, can drive it. Each returns JSON. When the call fails, the JS
 | `conan_selectProfiles` | `#conanSelectProfiles` | `folder?`, `hostProfiles`, `buildProfile?` | Saves the profiles to install, checked against `conan profile list`. The first time, it also sets the CMake Tools settings described above. It doesn't install anything. Returns the status. **Asks the user to confirm.** |
 | `conan_installDependencies` | `#conanInstall` | `folder?`, `force?` | Runs the installs (after any install already running for the folder), writes `CMakeUserPresets.json`, then selects a `conan-*` preset in CMake Tools and configures. Returns the [install report](#results). **Asks the user to confirm.** |
 | `conan_buildWorkspace` | `#conanBuildWorkspace` | `folder?`, `preset?` | For a `workspacePerPackage` folder only: installs if out of date, then configures (where needed) and builds every package, dependencies first (see [Build Workspace](#build-workspace)). Without `preset`, it builds the preset selected in CMake Tools, or the only one. Returns the [build report](#results). **Asks the user to confirm.** |
+| `conan_logIn` | `#conanLogIn` | `remote`, `folder?` | Opens the log-in prompt for the remote in VS Code (see [Remotes that need a log-in](#remotes-that-need-a-log-in)). The user types the user name and the password there. The tool has no password input, and its result has no password or token. It does not install again. Returns the [log-in report](#results). **Asks the user to confirm.** |
 
 `folder` is a workspace folder's path or name. It can be left out when only one Conan CMake
-project is open.
+project is open. For `conan_logIn`, it can also be left out when all the open projects use the
+same Conan home.
 
 A typical agent sequence is `conan_getStatus`, then `conan_selectProfiles`, then
 `conan_installDependencies`. Building is left to CMake Tools, except for a workspace whose
 packages build separately, which `conan_buildWorkspace` builds.
+
+If a remote stops an install, a hint tells the agent to run `conan_logIn`, then
+`conan_installDependencies` again. The hint also tells the agent not to ask the user for a
+password, and not to run `conan remote login` itself.
 
 ### Agents outside VS Code's chat
 
@@ -287,15 +346,19 @@ node vscode-conan.mjs listProfiles [--folder <path>]
 node vscode-conan.mjs selectProfiles --host <profile> [--host <profile>...] [--build <profile>] [--folder <path>]
 node vscode-conan.mjs installDependencies [--force] [--folder <path>] [--timeout <seconds>]
 node vscode-conan.mjs buildWorkspace [--preset <name>] [--folder <path>] [--timeout <seconds>]
+node vscode-conan.mjs logIn --remote <name> [--folder <path>] [--timeout <seconds>]
 ```
 
 The script finds the VS Code window whose workspace folder holds `--folder` (by default the
 current directory), runs the operation there, waits, and prints the result as JSON. It exits with
 0 if the operation succeeded, 1 if it failed (an `error`, or an install `outcome` of
-`partiallyFailed`, `userPresetsNotOwned` or `conanTooOld`, or a workspace build that didn't
-succeed), and 2 if no VS Code window could be reached for the
+`partiallyFailed`, `userPresetsNotOwned` or `conanTooOld`, a workspace build that didn't
+succeed, or a log-in that the user cancelled), and 2 if no VS Code window could be reached for the
 folder. It doesn't ask the user to confirm, because the agent's own permission for running it
 already covers that. The Conan output channel logs each request.
+
+`logIn` opens the log-in prompt in the VS Code window, and waits until the user closes it. The
+script has no password option, and its result has no password or token.
 
 How it reaches VS Code: while `conan.allowExternalCallers` is on (the default), each window with
 a Conan CMake project listens on a named pipe (Windows) or Unix socket. It describes the endpoint
@@ -334,8 +397,15 @@ The install report (`installDependencies`) has `folder`; `outcome` (`installed`,
 `partiallyFailed`, `userPresetsNotOwned`, or `conanTooOld` for a workspace and a Conan older
 than 2.35); `profiles`, the ones Conan ran for, each with
 `profile`, `succeeded`, `exitCode` and, when it failed, `errorOutput` (the last 20 lines of
-Conan's output, where it reports the error); `configurePresets`; `configuredPreset`, the preset
-CMake Tools was configured with; `cmakeUsage`; and `hints`.
+Conan's output, where it reports the error) and `authentication`; `configurePresets`;
+`configuredPreset`, the preset CMake Tools was configured with; `cmakeUsage`; and `hints`.
+`authentication` is there only when a remote stopped the install. It has `remote`, `problem`
+(`logInNeeded`, `wrongCredentials` or `permissionDenied`) and, for `permissionDenied`, the `user`
+that Conan reported.
+
+The log-in report (`logIn`) has `remote`; `outcome` (`loggedIn`, or `cancelled` when the user
+closed the prompt); `user`, the user that Conan is logged in as; and `hints`. It never has a
+password or a token.
 
 The build report (`buildWorkspace`) has `folder`; `succeeded`; `configurePreset`; `install`, the
 install report of the install it ran first (usually `upToDate`); `packages`, in build order, each
@@ -371,10 +441,15 @@ await vscode.commands.executeCommand('conan.getStatus', { folder: 'hello-app' })
 await vscode.commands.executeCommand('conan.selectProfiles', { hostProfiles: ['default', 'debug'], buildProfile: 'default' });
 await vscode.commands.executeCommand('conan.installDependencies', { force: false });    // install report
 await vscode.commands.executeCommand('conan.buildWorkspace', { preset: 'conan-default-release' }); // build report
+await vscode.commands.executeCommand('conan.logIn', { remote: 'my-remote' });         // log-in report
 ```
 
 `conan.getStatus` and `conan.listProfiles` exist only for callers that pass arguments, so they're
 hidden from the Command Palette.
+
+`conan.logIn` with an argument skips the remote picker, but the user still types the credentials
+into the log-in prompt. `conan.logOut` has no argument form, so a caller cannot log out without
+the user.
 
 ## Settings
 
@@ -382,7 +457,7 @@ hidden from the Command Palette.
 | --- | --- | --- |
 | `conan.executable` | `conan` | The Conan 2 executable. Use a full path if Conan isn't on PATH. |
 | `conan.autoInstallOnChange` | `false` | Reinstall automatically when the Conan inputs change, instead of asking first. |
-| `conan.allowExternalCallers` | `true` | Let agents outside VS Code's chat run the extension's operations through the skill's script (see [Agents outside VS Code's chat](#agents-outside-vs-codes-chat)). |
+| `conan.allowExternalCallers` | `true` | Let agents outside VS Code's chat run the extension's operations, including the log-in prompt, through the skill's script (see [Agents outside VS Code's chat](#agents-outside-vs-codes-chat)). |
 
 ## Development
 

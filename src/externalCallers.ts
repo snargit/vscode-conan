@@ -78,9 +78,15 @@ export class ExternalCallers implements vscode.Disposable {
         return this.controller.install(folder!, args.force === true, undefined, 'script');
       case 'buildWorkspace':
         return this.controller.buildWorkspace(folder!, typeof args.preset === 'string' ? args.preset : undefined, undefined, 'script');
+      case 'logIn':
+        // Opens VS Code's log-in prompt. The request has no password, and the result has none.
+        if (typeof args.remote !== 'string' || args.remote === '') {
+          throw new ConanRequestError('logIn needs remote, the name of a Conan remote.');
+        }
+        return this.controller.logIn(folder, args.remote, 'script');
       default:
         throw new ConanRequestError(`Unknown operation '${request.operation}'. `
-          + 'Operations: getStatus, listProfiles, selectProfiles, installDependencies, buildWorkspace.');
+          + 'Operations: getStatus, listProfiles, selectProfiles, installDependencies, buildWorkspace, logIn.');
     }
   }
 

@@ -34,7 +34,8 @@
     "onLanguageModelTool:conan_listProfiles",
     "onLanguageModelTool:conan_selectProfiles",
     "onLanguageModelTool:conan_installDependencies",
-    "onLanguageModelTool:conan_buildWorkspace"
+    "onLanguageModelTool:conan_buildWorkspace",
+    "onLanguageModelTool:conan_logIn"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -52,6 +53,16 @@
       {
         "command": "conan.buildWorkspace",
         "title": "Build Workspace",
+        "category": "Conan"
+      },
+      {
+        "command": "conan.logIn",
+        "title": "Log In to Remote...",
+        "category": "Conan"
+      },
+      {
+        "command": "conan.logOut",
+        "title": "Log Out of Remote...",
         "category": "Conan"
       },
       {
@@ -108,7 +119,7 @@
           "type": "boolean",
           "default": true,
           "scope": "application",
-          "markdownDescription": "Let agents outside VS Code's chat, such as Claude Code or Codex in a terminal, run the extension's operations (status, profiles, install, workspace build) through the script in its agent skill. Each VS Code window listens on a named pipe or Unix socket that only processes able to read your own files can use."
+          "markdownDescription": "Let agents outside VS Code's chat, such as Claude Code or Codex in a terminal, run the extension's operations (status, profiles, install, workspace build, log-in prompts) through the script in its agent skill. Each VS Code window listens on a named pipe or Unix socket that only processes able to read your own files can use."
         }
       }
     },
@@ -219,6 +230,29 @@
               "description": "The configure preset to build the packages with, one of getStatus's configurePresets. Defaults to the one selected in CMake Tools, or the only one."
             }
           }
+        }
+      },
+      {
+        "name": "conan_logIn",
+        "toolReferenceName": "conanLogIn",
+        "displayName": "Conan: Log In to Remote",
+        "canBeReferencedInPrompt": true,
+        "icon": "$(account)",
+        "userDescription": "Ask the user to log in to a Conan remote, in VS Code's log-in prompt.",
+        "modelDescription": "Opens VS Code's log-in prompt for a Conan remote, where the user types their user name and password, then logs Conan in with 'conan remote login'. Use it when a hint says that a remote needs a log-in, rejected the credentials or denied permission (an install profile's authentication field shows the remote and the problem). The tool has no password input, and its result has no password or token: only Conan gets the password. Do not ask the user for a password or token, and do not run 'conan remote login' yourself. The result has remote, outcome (loggedIn, or cancelled if the user closed the prompt), user and hints. After loggedIn, run conan_installDependencies again. After cancelled, ask the user before you try again.",
+        "inputSchema": {
+          "type": "object",
+          "properties": {
+            "remote": {
+              "type": "string",
+              "description": "The name of the Conan remote, as 'conan remote list' shows it and the install's hints name it."
+            },
+            "folder": {
+              "type": "string",
+              "description": "Path or name of the workspace folder whose Conan home to use (a .conanrc in it can select one). Optional when only one Conan CMake project is open, or when they all use the same Conan home."
+            }
+          },
+          "required": ["remote"]
         }
       }
     ],
