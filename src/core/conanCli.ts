@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { CMakeUsage, CMakeUsageCollector, stripEscapes } from './cmakeUsage';
 import { ConanProjectKind } from './conanProject';
 import { OutputTail } from './outputTail';
+import { preparePresetsLists, presetsListConfValue, presetsListPath, readPresetsList } from './packagePresetsList';
 import { runProcess } from './process';
 
 /**
@@ -23,6 +24,18 @@ export interface ConanInstallRequest {
   /** CMake generator written into the presets. */
   readonly generator?: string;
   readonly buildMissing?: boolean;
+  /**
+   * For a 'workspacePerPackage': the package folders, as full paths. If none are given, the install
+   * asks Conan for them.
+   */
+  readonly packageFolders?: readonly string[];
+}
+
+/** A CMakePresets.json that an install generated for one package of a workspace. */
+export interface PackagePresetsFile {
+  /** The package folder, as a full path. */
+  readonly package: string;
+  readonly file: string;
 }
 
 export interface ProfileInstallResult {
@@ -33,6 +46,11 @@ export interface ProfileInstallResult {
    * for a workspace whose packages build separately, one per package in the order they installed.
    */
   readonly presetsFiles: readonly string[];
+  /**
+   * For a workspace whose packages build separately, if the install succeeded: each package's
+   * presets, in the order the install generated them, which is the dependency order.
+   */
+  readonly packagePresets?: readonly PackagePresetsFile[];
   /** If the install failed, the end of Conan's output, where it reports the error. */
   readonly errorOutput?: string;
   /** If the install succeeded, the find_package names and targets CMakeDeps reported for the direct dependencies. */
@@ -59,12 +77,15 @@ export function buildInstallArguments(request: ConanInstallRequest): string[] {
     // (e.g. build/<profile>/Release, conan-<profile>-release) so profiles don't collide.
     '-c', `tools.cmake.cmake_layout:build_folder_vars=['const.${request.hostProfile}']`,
     '-c', `tools.cmake.cmaketoolchain:generator=${request.generator ?? 'Ninja'}`,
-    // CMakeUserPresets.json is written once after all profiles, so CMake Tools reloads once.
-    '-c', 'tools.cmake.cmaketoolchain:user_presets=',
+    // CMakeUserPresets.json is written once after all profiles, so CMake Tools reloads once. For a
+    // workspace whose packages build separately, Conan lists each package's presets in a file that
+    // CMake Tools does not read (see packagePresetsList.ts).
+    '-c', 'tools.cmake.cmaketoolchain:user_presets='
+      + (kind === 'workspacePerPackage' ? presetsListConfValue(request.hostProfile) : ''),
   ];
 
   // The JSON graph on stdout reports where the presets were generated. 'conan workspace install'
-  // has no --format; its log names each package's generators folder instead.
+  // has no --format; each package's presets list gives its presets instead.
   if (kind !== 'workspacePerPackage') {
     args.push('--format=json');
   }
@@ -142,21 +163,38 @@ export class ConanCli {
 
   /**
    * Runs the install. Conan's log goes to `onLine`; the JSON graph on stdout is parsed. For a
-   * workspace whose packages build separately, the presets come from the log, and there is no CMake
-   * usage because each package has its own.
+   * workspace whose packages build separately, the presets come from each package's presets list,
+   * and there is no CMake usage because each package has its own.
    */
   async install(request: ConanInstallRequest, onLine: (line: string) => void, signal?: AbortSignal): Promise<ProfileInstallResult> {
+    const perPackage = request.kind === 'workspacePerPackage';
+    let packages: readonly string[] = [];
+    if (perPackage) {
+      packages = request.packageFolders ?? [];
+      if (packages.length === 0) {
+        try {
+          packages = await this.workspacePackageFolders(signal);
+        } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') {
+            throw error;
+          }
+          // The install reports what is wrong with the workspace.
+        }
+      }
+      preparePresetsLists(packages, request.hostProfile);
+    }
+
     const tail = new OutputTail();
     const usage = new CMakeUsageCollector();
-    const generatorsFolders: string[] = [];
+    const generated: string[] = [];
     const result = await runProcess(this.executable, buildInstallArguments(request), {
       cwd: request.projectDirectory,
       onLine: line => {
         tail.add(line);
         usage.add(line);
-        const folder = parseGeneratorsFolderLine(line);
-        if (folder !== undefined) {
-          generatorsFolders.push(folder);
+        const file = perPackage ? parseGeneratedFileLine(line) : undefined;
+        if (file !== undefined) {
+          generated.push(asSpelledFrom(request.projectDirectory, file));
         }
         onLine(line);
       },
@@ -168,11 +206,14 @@ export class ConanCli {
       return { profile: request.hostProfile, exitCode: result.exitCode, presetsFiles: [], errorOutput: tail.text() };
     }
 
-    if (request.kind === 'workspacePerPackage') {
+    if (perPackage) {
+      const packagePresets = installOrder(packages, request.hostProfile, generated)
+        .flatMap(folder => readPresetsList(folder, request.hostProfile).map(file => ({ package: folder, file })));
       return {
         profile: request.hostProfile,
         exitCode: result.exitCode,
-        presetsFiles: uniquePaths(generatorsFolders.map(folder => path.join(asSpelledFrom(request.projectDirectory, folder), 'CMakePresets.json'))),
+        presetsFiles: uniquePaths(packagePresets.map(p => p.file)),
+        packagePresets,
       };
     }
 
@@ -233,12 +274,28 @@ export function parseWorkspacePackageFolders(json: string): string[] | undefined
 }
 
 /**
- * Reads "Generators folder: <path>", which Conan logs as each install generates. In the log of
- * `conan workspace install` there is one for each package, in the order they install. Conan 2.35
- * logs it unscoped; a "conanfile.py (pkg/1.0): " scope before it is accepted too.
+ * The packages in the order that the install generated their presets, which is the dependency
+ * order. Conan logs "CMakeToolchain generated: <file>" when it writes a package's presets list (see
+ * packagePresetsList.ts). The packages that have no such line come last, in their original order.
  */
-export function parseGeneratorsFolderLine(line: string): string | undefined {
-  const prefix = 'Generators folder:';
+export function installOrder(packages: readonly string[], hostProfile: string, generatedFiles: readonly string[]): string[] {
+  const generated = generatedFiles.map(pathKey);
+  return packages
+    .map((folder, index) => {
+      const position = generated.indexOf(pathKey(presetsListPath(folder, hostProfile)));
+      return { folder, index, position: position < 0 ? Number.MAX_SAFE_INTEGER : position };
+    })
+    .sort((a, b) => a.position - b.position || a.index - b.index)
+    .map(entry => entry.folder);
+}
+
+/**
+ * Reads "CMakeToolchain generated: <path>", which Conan logs for each file that CMakeToolchain
+ * writes. Conan 2.35 logs it unscoped in the log of `conan workspace install`. A
+ * "conanfile.py (pkg/1.0): " scope before it is accepted too.
+ */
+export function parseGeneratedFileLine(line: string): string | undefined {
+  const prefix = 'CMakeToolchain generated:';
   const text = stripEscapes(line).trim();
   const scoped = text.indexOf(': ' + prefix);
   const start = text.startsWith(prefix) ? 0 : scoped >= 0 ? scoped + 2 : -1;
@@ -246,8 +303,8 @@ export function parseGeneratorsFolderLine(line: string): string | undefined {
     return undefined;
   }
 
-  const folder = text.slice(start + prefix.length).trim();
-  return folder.length > 0 ? folder : undefined;
+  const file = text.slice(start + prefix.length).trim();
+  return file.length > 0 ? file : undefined;
 }
 
 /** Reads the consumer's (node "0") generators folder from `conan install --format=json`. */

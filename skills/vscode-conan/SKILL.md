@@ -216,6 +216,9 @@ Don't edit these by hand. The extension rewrites them or relies on them:
   build separately, the one in each package). A hand-written one is never overwritten, and the
   hints say so. It may be the user's: ask before removing it.
 - The `build/<profile>/...` folders Conan generates.
+- For a `workspacePerPackage` folder, the `.vscode-conan/` folder in each package. Conan writes
+  the list of the package's presets there at each install, and the folder's `.gitignore` keeps
+  the files out of Git.
 - `cmake.configureOnOpen: false` and `cmake.useCMakePresets: "always"` in the folder's
   `.vscode/settings.json`. The extension sets them the first time profiles are selected, so CMake
   Tools waits for Conan instead of configuring on open. Don't revert them.

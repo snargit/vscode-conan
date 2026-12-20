@@ -179,7 +179,7 @@ export async function syncDependencies(
     signal?.throwIfAborted();
     onLine(`========== ${command}: profile '${profile}' ==========`);
     results.push(await cli.install(
-      { projectDirectory: directory, hostProfile: profile, buildProfile: state.buildProfile, kind: project.kind },
+      { projectDirectory: directory, hostProfile: profile, buildProfile: state.buildProfile, kind: project.kind, packageFolders: packages },
       onLine,
       signal));
   }
@@ -201,7 +201,7 @@ export async function syncDependencies(
     .filter(file => fs.existsSync(file));
 
   if (perPackage) {
-    await publishPackagePresets(project, store, packages, succeededPresets, allSucceeded, onLine);
+    await publishPackagePresets(project, store, results, allSucceeded);
   } else {
     for (const file of succeededPresets) {
       anchorToolchainFiles(file, directory);
@@ -232,16 +232,14 @@ export async function syncDependencies(
 
 /**
  * For a workspace whose packages build separately: writes each package's CMakeUserPresets.json and
- * remembers the packages in install order (dependencies first). Conan logs each package's presets
- * in that order.
+ * remembers the packages in install order (dependencies first). Each result gives its packages in
+ * that order.
  */
 async function publishPackagePresets(
   project: ConanProject,
   store: FolderStateStore,
-  packages: readonly string[],
-  succeededPresets: readonly string[],
+  results: readonly ProfileInstallResult[],
   allSucceeded: boolean,
-  onLine: (line: string) => void,
 ): Promise<void> {
   const directory = project.rootDirectory;
   const presets = new Map<string, { folder: string; files: string[] }>();
@@ -266,15 +264,13 @@ async function publishPackagePresets(
     }
   }
 
-  for (const file of succeededPresets) {
-    const owner = owningPackage(file, packages);
-    if (owner === undefined) {
-      onLine(`Warning: ${file} isn't in any of the workspace's package folders, so CMake Tools won't use it.`);
-      continue;
-    }
-
-    anchorToolchainFiles(file, owner);
-    add(owner, file);
+  const generated = results
+    .filter(r => r.exitCode === 0)
+    .flatMap(r => r.packagePresets ?? [])
+    .filter(p => fs.existsSync(p.file));
+  for (const { package: folder, file } of generated) {
+    anchorToolchainFiles(file, folder);
+    add(folder, file);
   }
 
   for (const { folder, files } of presets.values()) {
@@ -284,15 +280,6 @@ async function publishPackagePresets(
   const state = store.load(directory);
   state.packagePresets = [...presets.values()].map(({ folder }) => relativePath(directory, folder));
   await store.save(directory, state);
-}
-
-/** The package folder `file` is in (the innermost, if they nest), or undefined. */
-export function owningPackage(file: string, packages: readonly string[]): string | undefined {
-  const full = pathKey(file);
-  return packages
-    .map(folder => path.resolve(folder).replace(/[\\/]+$/, ''))
-    .filter(folder => full.startsWith(pathKey(folder) + path.sep))
-    .sort((a, b) => b.length - a.length)[0];
 }
 
 /**

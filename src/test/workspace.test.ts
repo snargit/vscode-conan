@@ -7,13 +7,15 @@ import {
   buildInstallArguments,
   compareVersions,
   formatVersion,
-  parseGeneratorsFolderLine,
+  installOrder,
+  parseGeneratedFileLine,
   parseVersion,
   parseWorkspacePackageFolders,
 } from '../core/conanCli';
 import { anchorToolchainFile, anchorToolchainFiles } from '../core/conanPresetsFile';
 import { findConanProject, isConanCMakeProject } from '../core/conanProject';
-import { currentConfigurePresetNames, owningPackage, presetFolders, supportsWorkspaces } from '../core/dependencySync';
+import { currentConfigurePresetNames, presetFolders, supportsWorkspaces } from '../core/dependencySync';
+import { preparePresetsLists, presetsListConfValue, presetsListPath, readPresetsList } from '../core/packagePresetsList';
 import { computeInstallFingerprint } from '../core/fingerprint';
 import { MemoryFolderStateStore } from '../core/settings';
 import { writeUserPresets } from '../core/userPresetsFile';
@@ -49,6 +51,9 @@ describe('workspace install arguments', () => {
     assert.deepEqual(args.slice(0, 2), ['workspace', 'install']);
     assert.ok(!args.some(arg => arg.startsWith('--format')));
     assert.ok(args.includes("tools.cmake.cmake_layout:build_folder_vars=['const.default']"));
+    // Each package's presets list gives the presets.
+    assert.ok(args.includes('tools.cmake.cmaketoolchain:user_presets=.vscode-conan/presets-default.json'));
+    assert.ok(buildInstallArguments({ ...request, kind: 'workspace' }).includes('tools.cmake.cmaketoolchain:user_presets='));
   });
 });
 
@@ -80,12 +85,26 @@ describe('Conan workspace output parsing', () => {
     assert.equal(parseWorkspacePackageFolders('{}'), undefined);
   });
 
-  it('reads the generators folder from the log of a package install', () => {
-    assert.equal(parseGeneratorsFolderLine('liba/0.1: Generators folder: /src/ws/liba/build/default/Release/generators'),
-      '/src/ws/liba/build/default/Release/generators');
-    assert.equal(parseGeneratorsFolderLine('\x1B[36mGenerators folder: C:\\ws\\app\\build\\generators\x1B[0m'), 'C:\\ws\\app\\build\\generators');
-    assert.equal(parseGeneratorsFolderLine('liba/0.1: Writing generators to /x'), undefined);
-    assert.equal(parseGeneratorsFolderLine('Generators folder:'), undefined);
+  it('reads the file that CMakeToolchain logs as generated', () => {
+    assert.equal(parseGeneratedFileLine('CMakeToolchain generated: /src/ws/liba/.vscode-conan/presets-default.json'),
+      '/src/ws/liba/.vscode-conan/presets-default.json');
+    assert.equal(parseGeneratedFileLine('  \x1B[32mCMakeToolchain generated: C:\\ws\\app\\x.json\x1B[0m  '), 'C:\\ws\\app\\x.json');
+    assert.equal(parseGeneratedFileLine('conanfile.py (liba/0.1): CMakeToolchain generated: /ws/liba/x.json'), '/ws/liba/x.json');
+    assert.equal(parseGeneratedFileLine('CMakeToolchain generated:'), undefined);
+    assert.equal(parseGeneratedFileLine('Generators folder: /ws/liba/gen'), undefined);
+  });
+
+  it('orders the packages as their presets lists were generated, then the others', () => {
+    const root = path.resolve('/ws');
+    const [liba, app, libb] = ['liba', 'app', 'libb'].map(name => path.join(root, name));
+    const generated = [
+      path.join(app, 'build', 'generators', 'conan_toolchain.cmake'),
+      // Conan joins the conf value to the package folder with '/'.
+      liba + path.sep + '.vscode-conan/presets-p.json',
+      presetsListPath(app, 'other'),
+      presetsListPath(app, 'p'),
+    ];
+    assert.deepEqual(installOrder([app, libb, liba], 'p', generated), [liba, app, libb]);
   });
 
   it("spells Conan's paths through the folder as opened, not its real path", () => withTempDirectory(dir => {
@@ -162,16 +181,26 @@ describe('workspace fingerprint', () => {
   }));
 });
 
-describe('owningPackage', () => {
-  const root = path.resolve('/ws');
-  const packages = [path.join(root, 'lib'), path.join(root, 'lib', 'nested'), path.join(root, 'app')];
+describe('presets lists', () => {
+  it('deletes the old file and writes a .gitignore before an install, then reads the includes', () => withTempDirectory(dir => {
+    const pkg = path.join(dir.path, 'app');
+    const file = presetsListPath(pkg, 'msvc/debug');
+    assert.equal(file, path.join(pkg, '.vscode-conan', 'presets-msvc_debug.json'));
+    assert.equal(presetsListConfValue('msvc/debug'), '.vscode-conan/presets-msvc_debug.json');
+    dir.write(path.join('app', '.vscode-conan', 'presets-msvc_debug.json'), '{}');
 
-  it('finds the innermost package that holds a file', () => {
-    assert.equal(owningPackage(path.join(root, 'lib', 'build', 'CMakePresets.json'), packages), path.join(root, 'lib'));
-    assert.equal(owningPackage(path.join(root, 'lib', 'nested', 'x.json'), packages), path.join(root, 'lib', 'nested'));
-    assert.equal(owningPackage(path.join(root, 'library', 'x.json'), packages), undefined);
-    assert.equal(owningPackage(path.join(root, 'x.json'), packages), undefined);
-  });
+    preparePresetsLists([pkg], 'msvc/debug');
+
+    assert.ok(!fs.existsSync(file));
+    assert.ok(fs.readFileSync(path.join(pkg, '.vscode-conan', '.gitignore'), 'utf8').split('\n').includes('*'));
+    assert.deepEqual(readPresetsList(pkg, 'msvc/debug'), []);
+
+    fs.writeFileSync(file, JSON.stringify({ version: 4, vendor: { conan: {} }, include: ['../../out/app/generators/CMakePresets.json', 7] }));
+    assert.deepEqual(readPresetsList(pkg, 'msvc/debug'), [path.join(dir.path, 'out', 'app', 'generators', 'CMakePresets.json')]);
+
+    fs.writeFileSync(file, 'not json');
+    assert.deepEqual(readPresetsList(pkg, 'msvc/debug'), []);
+  }));
 });
 
 describe('anchorToolchainFile', () => {
@@ -194,11 +223,30 @@ describe('anchorToolchainFile', () => {
       '${sourceDir}/build/Release/generators/conan_toolchain.cmake');
   }));
 
-  it('leaves macros, paths outside the source folder and unknown build folders alone', () => {
+  it('goes up with ".." to a toolchain file outside the source folder', () => {
+    assert.equal(anchorToolchainFile(path.resolve('/src/elsewhere/x.cmake'), 'build', root), '${sourceDir}/../elsewhere/x.cmake');
+    assert.equal(anchorToolchainFile('generators/conan_toolchain.cmake', '../out/app', root),
+      '${sourceDir}/../out/app/generators/conan_toolchain.cmake');
+  });
+
+  it('goes up with ".." to a build folder outside the source folder that Conan reports through the real path', () => withTempDirectory(dir => {
+    const real = path.join(dir.path, 'real');
+    fs.mkdirSync(path.join(real, 'app'), { recursive: true });
+    const link = path.join(dir.path, 'link');
+    fs.symlinkSync(real, link, process.platform === 'win32' ? 'junction' : 'dir');
+    const binaryDir = path.join(fs.realpathSync.native(link), 'out', 'app');
+    assert.equal(anchorToolchainFile('generators/conan_toolchain.cmake', binaryDir, path.join(link, 'app')),
+      '${sourceDir}/../out/app/generators/conan_toolchain.cmake');
+  }));
+
+  it('leaves macros, paths on another drive and unknown build folders alone', () => {
     assert.equal(anchorToolchainFile('${sourceDir}/x.cmake', 'build', root), undefined);
-    assert.equal(anchorToolchainFile(path.resolve('/elsewhere/x.cmake'), 'build', root), undefined);
     assert.equal(anchorToolchainFile('x.cmake', '${sourceDir}/build', root), undefined);
     assert.equal(anchorToolchainFile(undefined, 'build', root), undefined);
+    if (process.platform === 'win32') {
+      const otherDrive = root.toUpperCase().startsWith('Z:') ? 'Y:\\x.cmake' : 'Z:\\x.cmake';
+      assert.equal(anchorToolchainFile(otherDrive, 'build', root), undefined);
+    }
   });
 
   it('rewrites the presets file only when something changed', () => withTempDirectory(dir => {

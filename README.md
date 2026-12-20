@@ -154,15 +154,24 @@ date.
 
 - **Install.** For each selected profile, the extension runs `conan workspace install`, with the
   same `-pr:h`, `-pr:b`, `-c` and `--build=missing` arguments as `conan install`. It installs
-  each package in dependency order, the workspace's own packages as editables. There is no
-  `--format=json`, so the extension reads each package's generators folder from Conan's output.
+  each package in dependency order, the workspace's own packages as editables.
+- **The presets of each install.** `conan workspace install` has no `--format=json`. Thus the
+  extension sets `tools.cmake.cmaketoolchain:user_presets=.vscode-conan/presets-<profile>.json`.
+  Conan then writes this file in each package folder, with an include of the `CMakePresets.json`
+  that the install generated for the package. CMake Tools does not read the file. The extension
+  deletes the file before each install and reads it after the install. If the file is not there
+  after the install, the package has no presets for the profile. The extension gets the
+  dependency order from the lines `CMakeToolchain generated: <file>` in Conan's output. The
+  extension also writes a `.gitignore` file in each `.vscode-conan` folder, so Git ignores the
+  files in the folder.
 - **Each package's conanfile** needs settings, the `CMakeToolchain` and `CMakeDeps` generators,
   and `cmake_layout(self)` in `layout()`. There is no root conanfile, so `conanws.py` needs no
   `root_conanfile()`.
 - **Presets.** The extension writes a `CMakeUserPresets.json` in each package folder, listing
   that package's presets for every selected profile, with the toolchain file anchored to
-  `${sourceDir}`. The configure presets have the same `conan-<profile>-<build type>` names in
-  every package. If any package has a hand-written `CMakeUserPresets.json`, the extension
+  `${sourceDir}`. If the build folder is outside the package folder, the path goes up with `..`,
+  for example `${sourceDir}/../out/app/...`. The configure presets have the same
+  `conan-<profile>-<build type>` names in every package. If any package has a hand-written `CMakeUserPresets.json`, the extension
   installs nothing and the outcome is `userPresetsNotOwned`.
 - **The projects CMake Tools loads.** The extension sets `cmake.sourceDirectory` in the folder's
   `.vscode/settings.json` to the packages that have a `CMakeLists.txt`, dependencies first, and

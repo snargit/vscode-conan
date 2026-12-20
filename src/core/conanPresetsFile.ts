@@ -5,11 +5,13 @@ import { writeFileIfChanged } from './files';
 
 /**
  * Rewrites each configure preset's `toolchainFile` in a Conan-generated CMakePresets.json as
- * `${sourceDir}/...` when it lies under `sourceDirectory`. Since 2.3 Conan writes it relative to the
- * build folder, and CMake caches that relative value, so CMake reports the toolchain file as changed
- * on every reconfigure (and CMake before 4.5 warns that CMAKE_TOOLCHAIN_FILE was unused). The macro
- * expands to the same absolute path each time and keeps the file free of absolute paths. Paths
- * outside the source folder, or that already use a macro, are left alone.
+ * `${sourceDir}/...`, relative to `sourceDirectory`. Since 2.3 Conan writes it relative to the build
+ * folder, and CMake caches that relative value, so CMake reports the toolchain file as changed on
+ * every reconfigure (and CMake before 4.5 warns that CMAKE_TOOLCHAIN_FILE was unused). The macro
+ * expands to the same absolute path each time and keeps the file free of absolute paths. A path
+ * outside the source folder gets ".." parts (for example, `${sourceDir}/../out/app/...` for a
+ * workspace package whose build folder is next to it). Paths on another drive, or that already use
+ * a macro, are left alone.
  *
  * @returns true if the file changed.
  */
@@ -62,11 +64,19 @@ export function anchorToolchainFile(toolchainFile: unknown, binaryDir: unknown, 
   }
 
   // Conan writes an absolute binaryDir through the source folder's real path (see asSpelledFrom).
+  // A build folder outside the source folder is not under it, so measure from the real path too and
+  // keep the shorter path: both give the same file from the folder as opened.
   full = asSpelledFrom(root, full);
-  const relative = path.relative(root, full);
-  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
-    return undefined;
+  const candidates = [path.relative(root, full)];
+  try {
+    candidates.push(path.relative(fs.realpathSync.native(root), full));
+  } catch {
+    // The folder is gone. The first path is still correct.
   }
 
-  return '${sourceDir}/' + relative.split(path.sep).join('/');
+  // path.relative gives an absolute path for a file on another drive.
+  const relative = candidates
+    .filter(candidate => candidate !== '' && !path.isAbsolute(candidate))
+    .sort((a, b) => a.split(path.sep).length - b.split(path.sep).length)[0];
+  return relative === undefined ? undefined : '${sourceDir}/' + relative.split(path.sep).join('/');
 }

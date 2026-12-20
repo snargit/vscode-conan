@@ -199,6 +199,44 @@ describe('Conan workspace installs (integration)', { skip }, () => {
     }
   });
 
+  it('uses the dependency order, and a build folder outside the package', async () => {
+    const ws = new TempDirectory();
+    try {
+      const project = createWorkspace(ws, true);
+      // The application first in conanws.yml, and its build folder next to the package folders.
+      ws.write('conanws.yml', 'packages:\n  - path: app\n    ref: app/0.1\n  - path: liba\n    ref: liba/0.1\n');
+      ws.write('app/conanfile.py', packageConanfile('app', 'liba/0.1', true)
+        .replace('cmake_layout(self)', 'cmake_layout(self, build_folder="../out/app")'));
+      // A presets list from an earlier install is not used.
+      ws.write('liba/.vscode-conan/presets-default.json', JSON.stringify({ vendor: { conan: {} }, include: ['old/CMakePresets.json'] }));
+      const store = new MemoryFolderStateStore();
+      await selectDefault(store, ws.path);
+      const output: string[] = [];
+
+      const result = await syncDependencies(project, store, new ConanCli('conan', ws.path), { force: false, onLine: line => output.push(line) });
+
+      assert.equal(result.outcome, 'installed', output.join('\n'));
+      const liba = path.join(ws.path, 'liba');
+      const app = path.join(ws.path, 'app');
+      assert.deepEqual(store.load(ws.path).packagePresets, ['liba', 'app']);
+      const libaIncludes = readUserPresetsIncludes(liba);
+      assert.equal(libaIncludes.length, 1);
+      assert.ok(libaIncludes[0].startsWith(path.join(liba, 'build', 'default')), libaIncludes[0]);
+      const includes = readUserPresetsIncludes(app);
+      assert.equal(includes.length, 1);
+      assert.ok(includes[0].startsWith(path.join(ws.path, 'out', 'app', 'default')), includes[0]);
+      assert.deepEqual(result.configurePresetNames, ['conan-default-release']);
+
+      // Anchored to the package, with ".." up to the build folder next to it.
+      const toolchain: string = JSON.parse(fs.readFileSync(includes[0], 'utf8')).configurePresets[0].toolchainFile;
+      assert.ok(toolchain.startsWith('${sourceDir}/../out/app/default/'), toolchain);
+      assert.ok(fs.existsSync(path.join(app, '.vscode-conan', '.gitignore')));
+      assert.ok(!output.some(line => line.startsWith('Warning:')), output.join('\n'));
+    } finally {
+      ws.dispose();
+    }
+  });
+
   it("leaves a package's own CMakeUserPresets.json alone", async () => {
     const ws = new TempDirectory();
     try {
