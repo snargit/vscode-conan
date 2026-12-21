@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CMakeUsage, CMakeUsageCollector, stripEscapes } from './cmakeUsage';
 import { AuthFailure, AuthFailureDetector, nonInteractive } from './conanAuth';
+import { cleanArguments, CleanPart, findUnused, LruAge, UnusedItem } from './conanCacheMaintenance';
 import {
   cacheItemText,
   ConanCacheItem,
@@ -202,6 +203,36 @@ export class ConanCli {
    */
   async remove(item: ConanCacheItem, onLine?: (line: string) => void, signal?: AbortSignal): Promise<void> {
     await this.runChecked(['remove', cacheItemText(item), '-c'], onLine, signal);
+  }
+
+  /**
+   * Removes parts of all the recipes and packages in the cache (`conan cache clean`). Conan's log goes
+   * to `onLine`. Throws if `parts` is empty, because without a flag Conan removes all the parts.
+   */
+  async cleanCache(parts: readonly CleanPart[], onLine?: (line: string) => void, signal?: AbortSignal): Promise<void> {
+    await this.runChecked(cleanArguments(parts), onLine, signal);
+  }
+
+  /**
+   * The recipes and binaries that no install used in the time limit, from two dry runs of
+   * `conan remove --lru`. The dry runs do not remove anything. The binaries of each recipe revision
+   * come from `conan list "*#*:*#*"`.
+   *
+   * @param graphs the install graphs of the open folders. Their packages are kept.
+   */
+  async findUnused(age: LruAge, graphs: readonly InstallGraph[], signal?: AbortSignal): Promise<UnusedItem[]> {
+    // Conan asks for a confirmation for each item, also in a dry run, and the question fails in
+    // non-interactive mode. -c answers yes, but --dry-run removes nothing.
+    const lru = `--lru=${age.argument}`;
+    const recipes = await this.runChecked(['remove', '*', lru, '--dry-run', '-c', '--format=json'], undefined, signal);
+    const binaries = await this.runChecked(['remove', '*:*', lru, '--dry-run', '-c', '--format=json'], undefined, signal);
+    const all = await this.list('*#*:*#*', signal);
+    return findUnused(recipes, binaries, all, graphs);
+  }
+
+  /** Removes the items in a package list file from the local cache (`conan remove --list -c`). Conan's log goes to `onLine`. */
+  async removeList(packageListFile: string, onLine?: (line: string) => void, signal?: AbortSignal): Promise<void> {
+    await this.runChecked(['remove', '--list', packageListFile, '-c'], onLine, signal);
   }
 
   /**

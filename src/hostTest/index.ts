@@ -130,7 +130,7 @@ async function runSteps(): Promise<void> {
 
   step('the Conan Explorer commands are registered, and ignore items that the tree did not make');
   const commands = await vscode.commands.getCommands(true);
-  for (const name of ['refresh', 'filter', 'clearFilter', 'showDetails', 'openProfile', 'openFolder', 'copyPath', 'copyReference', 'copyName', 'remove', 'logIn', 'logOut']) {
+  for (const name of ['refresh', 'filter', 'clearFilter', 'showDetails', 'openProfile', 'openFolder', 'copyPath', 'copyReference', 'copyName', 'remove', 'logIn', 'logOut', 'cleanCache', 'removeUnused']) {
     assert.ok(commands.includes(`conan.explorer.${name}`), `conan.explorer.${name} is not registered`);
   }
   // A made-up item: the command must return at once, with no confirmation and no removal.

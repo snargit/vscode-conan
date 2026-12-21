@@ -284,7 +284,8 @@ groups:
 - **Profiles**: the profiles in the Conan home. Click a profile to open its file.
 - **Remotes**: the remotes, with the log-in state of each remote.
 - **Local Cache**: the recipes in the Conan cache, by name. Expand a reference to see its recipe
-  revisions, their packages and the package revisions.
+  revisions, their packages and the package revisions. After a measurement of the cache, the
+  group also shows the total size of the cache.
 
 The explorer uses the Conan home of the first managed folder. If no managed folder is open, the
 explorer uses the Conan home of the first workspace folder.
@@ -300,9 +301,11 @@ The context menu of an item has the commands that apply to the item:
 | **Copy Reference**, **Copy Name** | Copies the full reference of each selected item, for example `zlib/1.3.1#<recipe revision>:<package ID>`, or the name of a profile or a remote. |
 | **Log In...**, **Log Out...** | Logs in to the remote or out of it, as **Conan: Log In to Remote...** and **Conan: Log Out of Remote...** do. |
 | **Remove from Cache...** | Removes the selected items from the Conan cache. See [Removing items from the cache](#removing-items-from-the-cache). |
+| **Clean Cache...**, **Remove Unused Packages...** | On **Local Cache** only. See [Freeing disk space](#freeing-disk-space). |
 
-The title bar of the view has **Filter Local Cache...** and **Refresh**. A filter shows only the
-references that contain its text. A filter with `*` or `?` is a pattern for the full reference.
+The title bar of the view has **Filter Local Cache...** and **Refresh**. The **More Actions**
+menu (`...`) of the title bar has **Clean Cache...** and **Remove Unused Packages...**. A filter
+shows only the references that contain its text. A filter with `*` or `?` is a pattern for the full reference.
 The filter does not change the other groups. The explorer refreshes after each install,
 workspace build, log-in and log-out.
 
@@ -324,6 +327,60 @@ The removal does not start while an install or a workspace build runs. A notific
 progress, and you can cancel the removal between two items. Conan's output goes to the **Conan**
 output channel.
 
+### Freeing disk space
+
+**Show Details** on **Local Cache** shows the disk use of the cache: the total, and the size of
+each type of folder. The explorer measures the cache in the background, which can take a minute
+for a large cache. A measurement starts when you open these details, when you start **Clean
+Cache...** and when an agent reads the status. The explorer measures again after one hour, or
+after a change to the cache.
+
+**Clean Cache...** removes parts of all the recipes and packages in the cache. Conan can get
+these parts again when it needs them:
+
+| Part | Selected by default | Result |
+| --- | --- | --- |
+| Sources | Yes | Conan gets the sources again if it must build a package from source. |
+| Temporary files and builds that did not finish | Yes | No effect on builds. |
+| Build folders | No | The debug files of packages that Conan built from source are removed. |
+| Downloads and metadata | No | Conan downloads the archives again if necessary. Conan removes the metadata files permanently. |
+
+To clean the cache:
+
+1. In the **More Actions** menu (`...`) of the view, select **Clean Cache...**.
+2. Select the parts to remove. Each part shows its size from the last measurement.
+3. Press Enter.
+4. Read the parts and the sizes in the confirmation.
+5. Select **Clean**.
+
+CAUTION: Do not clean the build folders if you debug packages that Conan built from source. The
+debugger needs the debug files in the build folders to show the source code of these packages.
+
+CAUTION: Do not clean the downloads and metadata if a recipe or a package keeps metadata files,
+for example logs. Conan removes the metadata files permanently.
+
+**Remove Unused Packages...** removes the recipe revisions and the binaries that no install or
+build used for a time. Conan records the last use of each item in the cache. The explorer keeps
+the packages that the last install of an open folder uses.
+
+To remove unused packages:
+
+1. In the **More Actions** menu (`...`) of the view, select **Remove Unused Packages...**.
+2. Select a time: 2 weeks, 4 weeks, 3 months or 6 months.
+3. Clear the items to keep. All items are selected first. Each item shows its size.
+4. Press Enter.
+5. Read the list of items and the total size in the confirmation.
+6. Select **Remove**.
+
+Conan removes an unused recipe revision with all its binaries. Conan downloads or builds the
+packages again when a project needs them.
+
+CAUTION: Make sure that no other Conan command runs during a clean or a removal, for example in a
+terminal. You cannot stop a clean or a removal, and you cannot undo it.
+
+A clean or a removal does not start while an install, a workspace build or another removal runs.
+Conan's output goes to the **Conan** output channel. Then the explorer measures the cache again.
+
 ### What the explorer shows, and what it keeps hidden
 
 Agents and other extensions can read the text that VS Code shows. Thus the explorer does not show
@@ -336,8 +393,10 @@ these values:
 - a configuration value or a remote URL that contains a user name and a password
 
 The commands of the explorer act only on items that the explorer shows. Another extension or an
-agent cannot give them an item to remove. **Remove from Cache...** and **Log Out...** always ask
-the user first. The explorer has no agent tool.
+agent cannot give them an item to remove. **Remove from Cache...**, **Clean Cache...**, **Remove
+Unused Packages...** and **Log Out...** always ask the user first. The explorer has no agent tool.
+An agent can read the sizes of the cache in the status, but it cannot clean the cache or remove
+packages.
 
 ## Agents and automation
 
@@ -459,6 +518,7 @@ The status (`getStatus`, `selectProfiles`) has:
 | `building` | Build Workspace is running for the folder. |
 | `configurePresets` | The `conan-*` configure presets available to CMake Tools. |
 | `availableProfiles` | The output of `conan profile list`. Missing if Conan couldn't be run; a hint says why. |
+| `cache` | The disk use of the Conan cache: `measuring`, true while the extension measures the cache; `measuredAt`, when the last measurement started; and `bytes`, with `total` and the bytes of each type of folder (`packages`, `recipes`, `source`, `build`, `download`, `temporary`, `other`). `measuredAt` and `bytes` are missing until the first measurement finishes. The status does not wait for a measurement. |
 | `cmakeUsage` | See below. |
 | `hints` | See below. |
 

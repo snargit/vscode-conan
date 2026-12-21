@@ -144,6 +144,18 @@
         "title": "Log Out...",
         "category": "Conan Explorer",
         "icon": "$(sign-out)"
+      },
+      {
+        "command": "conan.explorer.cleanCache",
+        "title": "Clean Cache...",
+        "category": "Conan Explorer",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "conan.explorer.removeUnused",
+        "title": "Remove Unused Packages...",
+        "category": "Conan Explorer",
+        "icon": "$(trash)"
       }
     ],
     "viewsContainers": {
@@ -251,6 +263,16 @@
           "command": "conan.explorer.refresh",
           "when": "view == conan.explorer",
           "group": "navigation@2"
+        },
+        {
+          "command": "conan.explorer.cleanCache",
+          "when": "view == conan.explorer",
+          "group": "2_maintenance@1"
+        },
+        {
+          "command": "conan.explorer.removeUnused",
+          "when": "view == conan.explorer",
+          "group": "2_maintenance@2"
         }
       ],
       "view/item/context": [
@@ -293,6 +315,16 @@
           "command": "conan.explorer.logOut",
           "when": "view == conan.explorer && viewItem =~ /\\blogOut\\b/",
           "group": "4_logIn@2"
+        },
+        {
+          "command": "conan.explorer.cleanCache",
+          "when": "view == conan.explorer && viewItem =~ /\\bmaintainCache\\b/",
+          "group": "8_maintenance@1"
+        },
+        {
+          "command": "conan.explorer.removeUnused",
+          "when": "view == conan.explorer && viewItem =~ /\\bmaintainCache\\b/",
+          "group": "8_maintenance@2"
         },
         {
           "command": "conan.explorer.remove",

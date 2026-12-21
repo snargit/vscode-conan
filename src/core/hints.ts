@@ -5,6 +5,8 @@
  */
 
 import { AuthFailure } from './conanAuth';
+import { formatSize } from './conanCache';
+import { LARGE_CACHE_BYTES } from './conanCacheMaintenance';
 import { ConanProjectKind } from './conanProject';
 
 /** How the caller reached the extension, which decides how hints name the operations. */
@@ -119,6 +121,18 @@ export interface StatusFacts extends LayoutFacts {
   readonly unconfiguredPackages?: readonly string[];
   /** The configure preset selected in CMake Tools, if any. */
   readonly configurePreset?: string;
+  /** The bytes in the source, build and temporary folders of the Conan cache, from the last measurement. */
+  readonly cleanableCacheBytes?: number;
+}
+
+/**
+ * A hint that the cache is large. Only the user can clean the cache or remove packages, from the
+ * Conan Explorer, so the hint tells the caller to tell the user.
+ */
+export function largeCacheHint(cleanableBytes: number): string {
+  return `The Conan cache has ${formatSize(cleanableBytes)} in source, build and temporary folders. `
+    + 'If the user wants to free disk space, tell them that Clean Cache and Remove Unused Packages in the Conan Explorer can remove files. '
+    + 'Do not clean the cache or remove packages yourself.';
 }
 
 export function statusHints(facts: StatusFacts, caller: Caller): string[] | undefined {
@@ -151,6 +165,10 @@ export function statusHints(facts: StatusFacts, caller: Caller): string[] | unde
   const layout = layoutHint(facts);
   if (layout) {
     hints.push(layout);
+  }
+
+  if (facts.cleanableCacheBytes !== undefined && facts.cleanableCacheBytes >= LARGE_CACHE_BYTES) {
+    hints.push(largeCacheHint(facts.cleanableCacheBytes));
   }
 
   return hints.length > 0 ? hints : undefined;

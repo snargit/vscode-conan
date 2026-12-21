@@ -79,7 +79,9 @@ A failed call returns `{ "error": "<message>" }`, worded so you can correct the 
 - **Status** (`getStatus`, `selectProfiles`): `kind` (`conanfile`, `workspace` or
   `workspacePerPackage`), `conanfile`, `workspacePackages` (a workspace's package folders),
   `hostProfiles`, `buildProfile`, `availableProfiles`, `upToDate`, `installing`, `building`,
-  `usesCmakeLayout` and `configurePresets`.
+  `usesCmakeLayout`, `configurePresets` and `cache`. `cache` gives the disk use of the Conan
+  cache: `measuring`, `measuredAt` and `bytes` (`total`, and the bytes of each type of folder).
+  `bytes` is missing until the first measurement finishes.
 - **Install report** (`installDependencies`): `outcome` is `installed`, `upToDate`,
   `partiallyFailed`, `userPresetsNotOwned` or `conanTooOld`. It also has `profiles` (the ones
   Conan ran for), `configurePresets`, and `configuredPreset` (the preset CMake Tools configured).
@@ -268,8 +270,11 @@ The extension also has a **Conan Explorer** view for the user. It shows the depe
 each install, the profiles, the remotes and the Conan cache. It has no tool and no script
 operation, and its commands act only on items that the user selects in the view.
 
-Do not remove packages from the Conan cache with `conan remove` unless the user asks you to. If
-the cache needs cleaning, tell the user to use **Remove from Cache...** in the Conan Explorer.
+Do not remove packages from the Conan cache with `conan remove`, and do not run
+`conan cache clean`, unless the user asks you to. If the user wants to free disk space, tell them
+to use **Clean Cache...** or **Remove Unused Packages...** in the Conan Explorer. To remove
+specific items, they can use **Remove from Cache...**. A hint in the status tells you when the
+cache has a large quantity of files that Clean Cache can remove.
 
 ## When something's wrong
 

@@ -13,6 +13,7 @@ import {
 } from './cmakeTools';
 import { CMakeUsage, cmakeUsageOf } from './core/cmakeUsage';
 import { AuthFailure, AuthProblem, describeAuthFailure } from './core/conanAuth';
+import { CacheMeter, cacheStatus, CacheStatus, cleanableWithoutDownload } from './core/conanCacheMaintenance';
 import { ConanCli, formatVersion } from './core/conanCli';
 import { ConanLoginResult, credentialFiles } from './core/conanLogin';
 import { ConanRemote, isUnencrypted } from './core/conanRemote';
@@ -85,6 +86,8 @@ export interface ConanStatus {
   readonly availableProfiles?: readonly string[];
   /** Per selected host profile, what CMakeLists.txt needs to use its direct dependencies (from its last successful install). */
   readonly cmakeUsage?: Readonly<Record<string, CMakeUsage>>;
+  /** The disk use of the Conan cache, from the last measurement. Missing if Conan cannot give the storage folder. */
+  readonly cache?: CacheStatus;
   /** What the caller should do next, in words meant for it; missing when there's nothing to do. */
   readonly hints?: readonly string[];
 }
@@ -194,7 +197,15 @@ export class ConanController {
    */
   readonly onDidChange = this.changed.event;
 
-  constructor(private readonly store: FolderStateStore, private readonly output: vscode.OutputChannel) {
+  /**
+   * @param cacheMeter measures the Conan cache for the status and the Conan Explorer. The controller
+   * invalidates it when an install or a workspace build ends.
+   */
+  constructor(
+    private readonly store: FolderStateStore,
+    private readonly output: vscode.OutputChannel,
+    readonly cacheMeter: CacheMeter = new CacheMeter(),
+  ) {
     this.watcher = new ChangeWatcher((folder, reasons) => this.onInputsChanged(folder, reasons), {
       conanHome: async folder => {
         try {
@@ -288,6 +299,7 @@ export class ConanController {
     const installing = this.running.has(directory);
     const building = this.building.has(directory);
     const configurePresets = currentConfigurePresetNames(project, this.store);
+    const cache = profilesError ? undefined : await this.cacheStatus(cli);
 
     let configurePreset: string | undefined;
     let unconfigured: string[] | undefined;
@@ -314,6 +326,7 @@ export class ConanController {
       workspacePackages: packages,
       availableProfiles,
       cmakeUsage: cmakeUsageOf(state.cmakeUsage, state.hostProfiles),
+      ...(cache ? { cache } : {}),
       hints: statusHints({
         kind: project.kind,
         usesCmakeLayout: project.usesCmakeLayout,
@@ -327,6 +340,7 @@ export class ConanController {
         minimumWorkspaceConanVersion: formatVersion(MINIMUM_WORKSPACE_CONAN_VERSION),
         unconfiguredPackages: unconfigured,
         configurePreset,
+        cleanableCacheBytes: cache?.bytes && cleanableWithoutDownload(cache.bytes),
       }, caller),
     };
   }
@@ -411,6 +425,7 @@ export class ConanController {
 
     const running = this.runBuild(folder, project, preset, cancellation, caller).finally(() => {
       this.building.delete(directory);
+      this.cacheMeter.invalidateAll();
       this.changed.fire();
       if (this.recheckAfterInstall.delete(directory)) {
         void this.onInputsChanged(folder, ['files changed during the workspace build']);
@@ -598,6 +613,18 @@ export class ConanController {
     }
   }
 
+  /**
+   * The disk use of the cache that `cli` uses, from the last measurement. It starts a measurement if
+   * there is no current one, and does not wait for it. Undefined if Conan cannot give the storage folder.
+   */
+  private async cacheStatus(cli: ConanCli): Promise<CacheStatus | undefined> {
+    try {
+      return cacheStatus(this.cacheMeter, await cli.cacheStorageFolder());
+    } catch {
+      return undefined;
+    }
+  }
+
   /** True while an install or a workspace build runs for any folder. */
   isBusy(): boolean {
     return this.running.size > 0 || this.building.size > 0;
@@ -636,6 +663,7 @@ export class ConanController {
     const directory = project.rootDirectory;
     const running = this.runSync(folder, project, force, cancellation, caller).finally(() => {
       this.running.delete(directory);
+      this.cacheMeter.invalidateAll();
       this.changed.fire();
       if (this.recheckAfterInstall.delete(directory)) {
         void this.onInputsChanged(folder, ['files changed during the install']);

@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { cleanCache, MaintenanceContext, removeUnused } from './cacheMaintenance';
 import { ConanController, describeError } from './controller';
 import {
   cacheItem,
@@ -13,17 +14,20 @@ import {
   packageSummary,
   withoutContained,
 } from './core/conanCache';
-import { CacheFolder } from './core/conanCli';
+import { totalBytes } from './core/conanCacheMaintenance';
+import { CacheFolder, pathKey } from './core/conanCli';
 import { parseProfileInfo } from './core/conanProfileInfo';
 import { ConanProject } from './core/conanProject';
 import { ConanRemote } from './core/conanRemote';
 import {
   CacheNodeFacts,
   cacheFolderNames,
+  diskUseSection,
   cacheNodeDetails,
   count,
   dependencyDescription,
   dependencyDetails,
+  DetailSection,
   Details,
   detailsMarkdown,
   FolderRow,
@@ -48,7 +52,8 @@ import { FolderState } from './core/settings';
  * Conan Explorer.
  *
  * Its commands act only on nodes of this tree, so another extension or an agent cannot give them an
- * item to remove. Remove from Cache and Log Out always ask the user first. The text it shows never
+ * item to remove. Remove from Cache, Clean Cache, Remove Unused Packages and Log Out always ask the
+ * user first. The text it shows never
  * has a password, a token, an environment value or a configuration value that can be a secret.
  */
 
@@ -142,7 +147,12 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
   private homeData?: Promise<HomeData>;
   private readonly children = new Map<string, Promise<Node[]>>();
   private filter = '';
+  /** True while a removal or a clean runs. Only one runs at a time. */
   private removing = false;
+  /** The Local Cache group, for a new description when a measurement of the cache finishes. */
+  private cacheGroup?: Node;
+  /** The document of the details of Local Cache, if Show Details opened it. It shows each new measurement. */
+  private cacheDetails?: vscode.Uri;
 
   constructor(private readonly controller: ConanController, private readonly output: vscode.OutputChannel) {
     this.view = vscode.window.createTreeView(EXPLORER_VIEW, { treeDataProvider: this, canSelectMany: true, showCollapseAll: true });
@@ -155,7 +165,8 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
       vscode.workspace.registerTextDocumentContentProvider(DETAILS_SCHEME, this.documents),
       controller.onDidChange(() => this.refresh()),
       vscode.workspace.onDidChangeWorkspaceFolders(() => this.refresh()),
-      command('refresh', () => this.refresh()),
+      controller.cacheMeter.onDidChange(storage => this.onCacheMeasured(storage)),
+      command('refresh', () => this.refresh(true)),
       command('filter', () => this.askFilter()),
       command('clearFilter', () => this.setFilter('')),
       command('showDetails', node => this.showDetails(node)),
@@ -167,6 +178,8 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
       command('remove', (node, nodes) => this.remove(node, nodes)),
       command('logIn', node => this.logIn(node)),
       command('logOut', node => this.logOut(node)),
+      command('cleanCache', () => this.maintain(cleanCache)),
+      command('removeUnused', () => this.maintain(removeUnused)),
     );
     void vscode.commands.executeCommand('setContext', FILTERED_CONTEXT, false);
   }
@@ -175,8 +188,15 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
     this.disposables.forEach(disposable => disposable.dispose());
   }
 
-  /** Reads everything again. The tree keeps the nodes that are still there, and their expanded state. */
-  refresh(): void {
+  /**
+   * Reads everything again. The tree keeps the nodes that are still there, and their expanded state.
+   * @param invalidate true to also record that the last measurement of the cache is not current.
+   */
+  refresh(invalidate = false): void {
+    const storage = this.loaded?.storage;
+    if (invalidate && storage) {
+      this.controller.cacheMeter.invalidate(storage);
+    }
     this.homeData = undefined;
     this.children.clear();
     this.known = new WeakSet();
@@ -271,6 +291,7 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
       { kind: 'group', id: 'remotes', group: 'remotes', label: 'Remotes' },
       { kind: 'group', id: 'cache', group: 'cache', label: 'Local Cache' },
     );
+    this.cacheGroup = groups[groups.length - 1];
     // The descriptions of the groups need the counts.
     await this.home();
     return groups;
@@ -469,11 +490,13 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
           return undefined;
         }
         const total = count(data.references.length, 'reference');
+        const sizes = data.storage ? this.controller.cacheMeter.latest(data.storage) : undefined;
+        const size = sizes ? `, ${sizeText(totalBytes(sizes))}` : '';
         if (this.filter === '') {
-          return total;
+          return total + size;
         }
         const shown = data.references.filter(reference => matchesSearch(reference, this.filter)).length;
-        return `${shown} of ${total}, filter: ${this.filter}`;
+        return `${shown} of ${total}${size}, filter: ${this.filter}`;
       }
     }
   }
@@ -540,7 +563,11 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
 
     try {
       const details = await vscode.window.withProgress({ location: { viewId: EXPLORER_VIEW } }, () => this.details(node));
-      const document = await vscode.workspace.openTextDocument(this.documents.add(details));
+      const uri = this.documents.add(details);
+      if (node.kind === 'group' && node.group === 'cache') {
+        this.cacheDetails = uri;
+      }
+      const document = await vscode.workspace.openTextDocument(uri);
       await vscode.window.showTextDocument(document, { preview: true });
     } catch (error) {
       void vscode.window.showErrorMessage(describeError(error));
@@ -551,7 +578,7 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
     const cli = this.homeCli();
     switch (node.kind) {
       case 'group':
-        return this.groupDetails(node);
+        return this.groupDetails(node, true);
       case 'profile': {
         let file: string | undefined;
         try {
@@ -606,7 +633,8 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
     return { rows, paths };
   }
 
-  private async groupDetails(node: Extract<Node, { kind: 'group' }>): Promise<Details> {
+  /** @param measure true to start a measurement of the cache if the last one is old or not current. */
+  private async groupDetails(node: Extract<Node, { kind: 'group' }>, measure: boolean): Promise<Details> {
     if (node.group === 'folder' && node.folder) {
       const { project, state } = node.folder;
       return {
@@ -632,7 +660,76 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
       : node.group === 'remotes'
         ? [['File', data.home ? path.join(data.home, 'remotes.json') : home], ['Remotes', length(data.remotes)]]
         : [['Conan home', home], ...(data.storage ? [['Storage folder', data.storage] as const] : []), ['References', length(data.references)]];
-    return { title: node.label, subtitle: KIND_TEXT.group, sections: [{ header: node.label, rows }] };
+    const sections: DetailSection[] = [{ header: node.label, rows }];
+    if (node.group === 'cache' && data.storage) {
+      const meter = this.controller.cacheMeter;
+      const measuring = measure ? meter.measureIfOld(data.storage) : meter.isMeasuring(data.storage);
+      sections.push(diskUseSection({ sizes: meter.latest(data.storage), measuring, current: meter.isCurrent(data.storage) }));
+    }
+    return { title: node.label, subtitle: KIND_TEXT.group, sections };
+  }
+
+  /** A measurement of a cache started or finished. Local Cache, and its details if they are open, show the new state. */
+  private onCacheMeasured(storage: string): void {
+    const ours = this.loaded?.storage;
+    if (!ours || pathKey(ours) !== pathKey(storage)) {
+      return;
+    }
+    const group = this.cacheGroup;
+    if (group && this.known.has(group)) {
+      this.changed.fire(group);
+    }
+    const uri = this.cacheDetails;
+    if (uri && group?.kind === 'group' && vscode.workspace.textDocuments.some(document => document.uri.toString() === uri.toString())) {
+      void this.groupDetails(group, false).then(details => this.documents.add(details), () => undefined);
+    }
+  }
+
+  /** True if a removal or a clean can start now. If not, it tells the user why. */
+  private mayChangeCache(): boolean {
+    if (this.removing) {
+      void vscode.window.showInformationMessage('The Conan Explorer is already removing items from the cache.');
+      return false;
+    }
+    if (this.controller.isBusy()) {
+      void vscode.window.showInformationMessage('A Conan install or a workspace build is running. Try again when it finishes.');
+      return false;
+    }
+    return true;
+  }
+
+  /** Runs Clean Cache or Remove Unused Packages for the cache of the Conan home. */
+  private async maintain(command: (context: MaintenanceContext) => Promise<void>): Promise<void> {
+    if (!this.mayChangeCache()) {
+      return;
+    }
+    const storage = (await this.home()).storage;
+    if (!storage) {
+      void vscode.window.showWarningMessage('Conan did not give the storage folder of its cache. See the Local Cache details.');
+      return;
+    }
+
+    const meter = this.controller.cacheMeter;
+    await command({
+      cli: this.homeCli(),
+      storage,
+      meter,
+      output: this.output,
+      graphs: () => this.controller.explorerFolders()
+        .flatMap(folder => Object.values(folder.state.installGraphs ?? {}).map(installed => installed.graph)),
+      mayStart: () => this.mayChangeCache(),
+      run: async work => {
+        this.removing = true;
+        try {
+          await work();
+        } finally {
+          this.removing = false;
+          meter.invalidate(storage);
+          meter.measure(storage, true).catch(() => undefined);
+          this.refresh();
+        }
+      },
+    });
   }
 
   private async openProfile(target?: Node): Promise<void> {
@@ -708,12 +805,7 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
     if (selected.length === 0) {
       return;
     }
-    if (this.removing) {
-      void vscode.window.showInformationMessage('The Conan Explorer is already removing items from the cache.');
-      return;
-    }
-    if (this.controller.isBusy()) {
-      void vscode.window.showInformationMessage('A Conan install or a workspace build is running. Try again when it finishes.');
+    if (!this.mayChangeCache()) {
       return;
     }
 
@@ -737,7 +829,7 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
       modal: true,
       detail: `${list.join('\n')}\n\nYou cannot undo this. Conan downloads or builds the packages again when a project needs them.`,
     }, remove);
-    if (choice !== remove) {
+    if (choice !== remove || !this.mayChangeCache()) {
       return;
     }
 
@@ -770,7 +862,7 @@ export class ConanExplorer implements vscode.TreeDataProvider<Node>, vscode.Disp
         `Conan could not remove all the items. ${removed} of ${items.length} were removed. See the Conan output for details.`);
     } finally {
       this.removing = false;
-      this.refresh();
+      this.refresh(true);
     }
   }
 }
@@ -840,6 +932,9 @@ function contextValue(node: Node): string | undefined {
   words.push(node.kind, 'details');
   if (isCacheNode(node)) {
     words.push('remove');
+  }
+  if (node.kind === 'group' && node.group === 'cache') {
+    words.push('maintainCache');
   }
   if (folderItem(node)) {
     words.push('openFolder');

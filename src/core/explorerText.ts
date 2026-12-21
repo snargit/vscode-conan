@@ -1,4 +1,5 @@
 import { cacheItemText, ConanCacheItem, ConanPackageInfo, ConanRevision, formatSize } from './conanCache';
+import { CACHE_CATEGORIES, CacheSizes, CATEGORY_LABELS, totalBytes } from './conanCacheMaintenance';
 import { ConanProfileInfo, Pair } from './conanProfileInfo';
 import { ConanRemote, isUnencrypted } from './conanRemote';
 import { ConanProjectKind } from './conanProject';
@@ -341,4 +342,31 @@ export function tooltipMarkdown(details: Details): string {
     lines.push('', ...first.rows.map(([name, value]) => `${escapeMarkdown(name)}: ${escapeMarkdown(value)}  `));
   }
   return lines.join('\n');
+}
+
+/** The state of the measurement of a cache, for the disk use in the details of Local Cache. */
+export interface DiskUseFacts {
+  /** The last measurement, if there is one. */
+  readonly sizes?: CacheSizes;
+  readonly measuring: boolean;
+  /** True if nothing changed the cache after the last measurement started. */
+  readonly current: boolean;
+}
+
+/** The section "Disk use" of the details of Local Cache: the total, the size of each type of folder, and when the measurement was. */
+export function diskUseSection(facts: DiskUseFacts): DetailSection {
+  const { sizes, measuring, current } = facts;
+  if (!sizes) {
+    return { header: 'Disk use', rows: [['Total', measuring ? 'Measuring...' : '(not known)']] };
+  }
+
+  const measured = formatTime(sizes.measuredAt);
+  return {
+    header: 'Disk use',
+    rows: [
+      ['Total', formatSize(totalBytes(sizes))],
+      ...CACHE_CATEGORIES.map(category => [CATEGORY_LABELS[category], formatSize(sizes.bytes[category])] as const),
+      ['Measured', measuring ? `${measured}, measuring again...` : current ? measured : `${measured} (the cache changed after this time)`],
+    ],
+  };
 }

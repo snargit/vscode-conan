@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { ConanExplorer } from './conanExplorer';
 import { ConanController, describeError } from './controller';
+import { CacheMeter } from './core/conanCacheMaintenance';
 import { defaultFolderState, FolderState, FolderStateStore } from './core/settings';
 import { ExternalCallers } from './externalCallers';
 import { registerTools } from './tools';
@@ -21,10 +22,12 @@ interface CommandArgs {
 
 export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel('Conan');
-  const controller = new ConanController(new WorkspaceStateStore(context.workspaceState), output);
+  const cacheMeter = new CacheMeter();
+  const controller = new ConanController(new WorkspaceStateStore(context.workspaceState), output, cacheMeter);
 
   context.subscriptions.push(
     output,
+    cacheMeter,
 
     // Without an argument these are the interactive Command Palette commands. With one, they skip
     // all UI and return a result, throwing an Error with a readable message on failure.
