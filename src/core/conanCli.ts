@@ -2,9 +2,20 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CMakeUsage, CMakeUsageCollector, stripEscapes } from './cmakeUsage';
 import { AuthFailure, AuthFailureDetector, nonInteractive } from './conanAuth';
+import {
+  cacheItemText,
+  ConanCacheItem,
+  ConanPackageInfo,
+  ConanRevision,
+  parsePackageRevisions,
+  parsePackages,
+  parseRecipeRevisions,
+  parseReferences,
+} from './conanCache';
 import { ConanLoginResult, loginArguments, logoutArguments, otherMatches, parseLoginResult, passwordVariable, redact } from './conanLogin';
 import { ConanProjectKind } from './conanProject';
 import { ConanRemote, parseRemotes } from './conanRemote';
+import { InstallGraph, parseInstallGraph } from './installGraph';
 import { OutputTail } from './outputTail';
 import { preparePresetsLists, presetsListConfValue, presetsListPath, readPresetsList } from './packagePresetsList';
 import { ProcessResult, runProcess, RunOptions } from './process';
@@ -60,7 +71,18 @@ export interface ProfileInstallResult {
   readonly authFailure?: AuthFailure;
   /** If the install succeeded, the find_package names and targets CMakeDeps reported for the direct dependencies. */
   readonly cmakeUsage?: CMakeUsage;
+  /**
+   * If the install succeeded, its dependency graph. A workspace whose packages build separately has
+   * none, because `conan workspace install` does not report one.
+   */
+  readonly graph?: InstallGraph;
 }
+
+/** The folders of a cache item that `conan cache path --folder` gives, besides the default folder. */
+export type CacheFolder = 'export_source' | 'source' | 'build';
+
+/** The configuration that moves the cache storage out of the Conan home. */
+export const STORAGE_PATH_CONF = 'core.cache:storage_path';
 
 /** A Conan version, as `conan --version` reports it. */
 export interface ConanVersion {
@@ -113,6 +135,85 @@ export class ConanCli {
 
   private run(args: readonly string[], options: RunOptions = {}): Promise<ProcessResult> {
     return runProcess(this.executable, nonInteractive(args), { cwd: this.workingDirectory, ...options });
+  }
+
+  /**
+   * Runs a command, and rejects with the end of Conan's log if it fails. Conan's log also goes to
+   * `onLine`. Resolves with stdout.
+   */
+  private async runChecked(args: readonly string[], onLine?: (line: string) => void, signal?: AbortSignal): Promise<string> {
+    const tail = new OutputTail();
+    const result = await this.run(args, {
+      signal,
+      streamStdout: false,
+      onLine: line => {
+        tail.add(line);
+        onLine?.(line);
+      },
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(tail.text() || `'conan ${args.slice(0, 2).join(' ')}' failed with exit code ${result.exitCode}.`);
+    }
+    return result.stdout;
+  }
+
+  private list(pattern: string, signal?: AbortSignal): Promise<string> {
+    return this.runChecked(['list', pattern, '--format=json'], undefined, signal);
+  }
+
+  /** The references in the local cache (`conan list "*"`), in Conan's order. */
+  async listReferences(signal?: AbortSignal): Promise<string[]> {
+    return parseReferences(await this.list('*', signal));
+  }
+
+  /** The revisions of a recipe in the local cache, the latest first. */
+  async listRecipeRevisions(reference: string, signal?: AbortSignal): Promise<ConanRevision[]> {
+    return parseRecipeRevisions(await this.list(`${reference}#*`, signal), reference);
+  }
+
+  /** The packages (binaries) of a recipe revision in the local cache, with their settings and options. */
+  async listPackages(recipeRevision: ConanCacheItem, signal?: AbortSignal): Promise<ConanPackageInfo[]> {
+    return parsePackages(await this.list(`${cacheItemText(recipeRevision)}:*`, signal), recipeRevision);
+  }
+
+  /** The revisions of a package in the local cache, the latest first. */
+  async listPackageRevisions(item: ConanCacheItem, signal?: AbortSignal): Promise<ConanRevision[]> {
+    return parsePackageRevisions(await this.list(`${cacheItemText(item)}#*`, signal), item);
+  }
+
+  /**
+   * The cache folder of an item (`conan cache path`): the export folder of a recipe, or the package
+   * folder of a package. `folder` selects another folder: the exported sources or the sources of a
+   * recipe revision, or the build folder of a package revision.
+   */
+  async cachePath(item: ConanCacheItem, folder?: CacheFolder, signal?: AbortSignal): Promise<string> {
+    const args = ['cache', 'path', cacheItemText(item), ...(folder ? ['--folder', folder] : [])];
+    return (await this.runChecked(args, undefined, signal)).trim();
+  }
+
+  /** The file of a profile (`conan profile path`). Rejects if the profile does not exist. */
+  async profilePath(profile: string, signal?: AbortSignal): Promise<string> {
+    return (await this.runChecked(['profile', 'path', profile], undefined, signal)).trim();
+  }
+
+  /**
+   * Removes an item, and everything it contains, from the local cache (`conan remove -c`). A
+   * reference without a revision removes all its revisions. Conan's log goes to `onLine`.
+   */
+  async remove(item: ConanCacheItem, onLine?: (line: string) => void, signal?: AbortSignal): Promise<void> {
+    await this.runChecked(['remove', cacheItemText(item), '-c'], onLine, signal);
+  }
+
+  /**
+   * The folder that holds the recipes, the packages and the database of the cache: the configuration
+   * core.cache:storage_path, or the folder 'p' in the Conan home.
+   */
+  async cacheStorageFolder(home?: string, signal?: AbortSignal): Promise<string> {
+    const storage = parseStoragePath(await this.runChecked(['config', 'show', STORAGE_PATH_CONF, '--format=json'], undefined, signal));
+    if (storage !== undefined) {
+      return path.resolve(this.workingDirectory ?? process.cwd(), storage);
+    }
+    return path.join(home ?? await this.configHome(signal), 'p');
   }
 
   async listProfiles(signal?: AbortSignal): Promise<string[]> {
@@ -332,7 +433,18 @@ export class ConanCli {
       exitCode: result.exitCode,
       presetsFiles: generatorsFolder ? [path.join(asSpelledFrom(request.projectDirectory, generatorsFolder), 'CMakePresets.json')] : [],
       cmakeUsage: usage.result(),
+      graph: parseInstallGraph(result.stdout),
     };
+  }
+}
+
+/** Reads `conan config show core.cache:storage_path --format=json`. Undefined if the configuration has no storage path. */
+export function parseStoragePath(json: string): string | undefined {
+  try {
+    const value: unknown = JSON.parse(json)?.[STORAGE_PATH_CONF];
+    return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
+  } catch {
+    return undefined;
   }
 }
 

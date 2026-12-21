@@ -5,6 +5,7 @@ import { compareVersions, ConanCli, ConanVersion, formatVersion, pathKey, Profil
 import { anchorToolchainFiles } from './conanPresetsFile';
 import { ConanProject, isWorkspace } from './conanProject';
 import { computeInstallFingerprint, ResolvedConanInputs } from './fingerprint';
+import { rememberGraphs } from './installGraph';
 import { FolderStateStore } from './settings';
 import {
   canWriteUserPresets,
@@ -217,7 +218,11 @@ export async function syncDependencies(
   const latest = store.load(directory);
   latest.installFingerprint = allSucceeded ? fingerprint : undefined;
   latest.cmakeUsage = rememberCMakeUsage(latest.cmakeUsage, state.hostProfiles, results);
-  if (!perPackage) {
+  if (perPackage) {
+    // 'conan workspace install' reports no graph.
+    delete latest.installGraphs;
+  } else {
+    latest.installGraphs = rememberGraphs(latest.installGraphs, state.hostProfiles, state.buildProfile, results, new Date());
     // The folder may have been a workspace without a root CMakeLists.txt before.
     delete latest.packagePresets;
   }

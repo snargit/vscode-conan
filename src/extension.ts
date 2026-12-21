@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
+import { ConanExplorer } from './conanExplorer';
 import { ConanController, describeError } from './controller';
 import { defaultFolderState, FolderState, FolderStateStore } from './core/settings';
 import { ExternalCallers } from './externalCallers';
@@ -50,6 +51,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
     ...registerTools(controller),
     new ExternalCallers(controller, output),
+    new ConanExplorer(controller, output),
 
     controller.watcher,
     vscode.workspace.onDidChangeWorkspaceFolders(event => {

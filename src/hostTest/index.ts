@@ -128,6 +128,20 @@ async function runSteps(): Promise<void> {
   }
   assert.ok(reinstalled, 'no reinstall within 60 seconds of the conanfile edit');
 
+  step('the Conan Explorer commands are registered, and ignore items that the tree did not make');
+  const commands = await vscode.commands.getCommands(true);
+  for (const name of ['refresh', 'filter', 'clearFilter', 'showDetails', 'openProfile', 'openFolder', 'copyPath', 'copyReference', 'copyName', 'remove', 'logIn', 'logOut']) {
+    assert.ok(commands.includes(`conan.explorer.${name}`), `conan.explorer.${name} is not registered`);
+  }
+  // A made-up item: the command must return at once, with no confirmation and no removal.
+  const fake = { kind: 'reference', id: 'cache/ref/greeting/0.1', item: { reference: 'greeting/0.1' } };
+  const ignored = await Promise.race([
+    Promise.resolve(vscode.commands.executeCommand('conan.explorer.remove', fake, [fake])).then(() => true),
+    new Promise<boolean>(resolve => setTimeout(() => resolve(false), 5000)),
+  ]);
+  assert.ok(ignored, 'conan.explorer.remove did not ignore an item that the tree did not make');
+  await vscode.commands.executeCommand('conan.explorer.refresh');
+
   step('conan_getStatus tool reports a bad folder as an error result');
   const bad = await invokeReadOnlyTool('conan_getStatus', { folder: 'not-a-folder' }) as { error?: string };
   assert.match(bad.error ?? '', /isn't an open workspace folder/);

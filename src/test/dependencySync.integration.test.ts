@@ -137,6 +137,13 @@ describe('syncDependencies (integration)', { skip: hasConan ? false : 'Conan 2 i
       assert.equal(result.outcome, 'installed');
       assert.deepEqual(result.profiles[0].cmakeUsage, expected.default);
       assert.deepEqual(store.load(app).cmakeUsage, expected);
+      // The Conan Explorer shows the graph of the install.
+      const installed = store.load(app).installGraphs?.default;
+      assert.equal(installed?.buildProfile, 'default');
+      const consumer = installed?.graph.nodes[0];
+      const dep = installed?.graph.nodes.find(node => node.id === consumer?.requires[0]?.node);
+      assert.equal(dep?.ref, 'vscode-conan-testdep/0.1');
+      assert.equal(dep?.packageType, 'header-library');
 
       // Kept through an up-to-date install.
       assert.equal((await syncDependencies(project, store, cli, { force: false, onLine: () => {} })).outcome, 'upToDate');

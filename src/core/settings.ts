@@ -1,4 +1,5 @@
 import { CMakeUsage } from './cmakeUsage';
+import { InstalledGraph } from './installGraph';
 
 /** What the user chose for a folder, plus the bookkeeping the extension keeps for it. */
 export interface FolderState {
@@ -15,6 +16,8 @@ export interface FolderState {
   installFingerprint?: string;
   /** Per host profile, the CMake names of its direct dependencies from its last successful install. */
   cmakeUsage?: Record<string, CMakeUsage>;
+  /** Per host profile, the dependency graph of its last successful install, for the Conan Explorer. */
+  installGraphs?: Record<string, InstalledGraph>;
   /**
    * For a workspace whose packages build separately, the package folders whose CMakeUserPresets.json
    * the last install wrote, in install order (dependencies first), relative to the folder with '/'.

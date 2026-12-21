@@ -35,7 +35,8 @@
     "onLanguageModelTool:conan_selectProfiles",
     "onLanguageModelTool:conan_installDependencies",
     "onLanguageModelTool:conan_buildWorkspace",
-    "onLanguageModelTool:conan_logIn"
+    "onLanguageModelTool:conan_logIn",
+    "onView:conan.explorer"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -74,6 +75,102 @@
         "command": "conan.listProfiles",
         "title": "List Profiles",
         "category": "Conan"
+      },
+      {
+        "command": "conan.explorer.refresh",
+        "title": "Refresh",
+        "category": "Conan Explorer",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "conan.explorer.filter",
+        "title": "Filter Local Cache...",
+        "category": "Conan Explorer",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "conan.explorer.clearFilter",
+        "title": "Clear Filter",
+        "category": "Conan Explorer",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "conan.explorer.showDetails",
+        "title": "Show Details",
+        "category": "Conan Explorer",
+        "icon": "$(info)"
+      },
+      {
+        "command": "conan.explorer.openProfile",
+        "title": "Open Profile",
+        "category": "Conan Explorer",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "conan.explorer.openFolder",
+        "title": "Open Folder",
+        "category": "Conan Explorer",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "conan.explorer.copyPath",
+        "title": "Copy Path",
+        "category": "Conan Explorer"
+      },
+      {
+        "command": "conan.explorer.copyReference",
+        "title": "Copy Reference",
+        "category": "Conan Explorer"
+      },
+      {
+        "command": "conan.explorer.copyName",
+        "title": "Copy Name",
+        "category": "Conan Explorer"
+      },
+      {
+        "command": "conan.explorer.remove",
+        "title": "Remove from Cache...",
+        "category": "Conan Explorer",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "conan.explorer.logIn",
+        "title": "Log In...",
+        "category": "Conan Explorer",
+        "icon": "$(account)"
+      },
+      {
+        "command": "conan.explorer.logOut",
+        "title": "Log Out...",
+        "category": "Conan Explorer",
+        "icon": "$(sign-out)"
+      }
+    ],
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "conan",
+          "title": "Conan",
+          "icon": "media/conan.svg"
+        }
+      ]
+    },
+    "views": {
+      "conan": [
+        {
+          "id": "conan.explorer",
+          "name": "Conan Explorer",
+          "icon": "media/conan.svg",
+          "contextualTitle": "Conan"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "conan.explorer.remove",
+        "key": "delete",
+        "mac": "cmd+backspace",
+        "when": "focusedView == conan.explorer"
       }
     ],
     "menus": {
@@ -97,6 +194,115 @@
         {
           "command": "conan.listProfiles",
           "when": "false"
+        },
+        {
+          "command": "conan.explorer.showDetails",
+          "when": "false"
+        },
+        {
+          "command": "conan.explorer.openProfile",
+          "when": "false"
+        },
+        {
+          "command": "conan.explorer.openFolder",
+          "when": "false"
+        },
+        {
+          "command": "conan.explorer.copyPath",
+          "when": "false"
+        },
+        {
+          "command": "conan.explorer.copyReference",
+          "when": "false"
+        },
+        {
+          "command": "conan.explorer.copyName",
+          "when": "false"
+        },
+        {
+          "command": "conan.explorer.remove",
+          "when": "false"
+        },
+        {
+          "command": "conan.explorer.logIn",
+          "when": "false"
+        },
+        {
+          "command": "conan.explorer.logOut",
+          "when": "false"
+        },
+        {
+          "command": "conan.explorer.clearFilter",
+          "when": "conan.explorerFiltered"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "conan.explorer.filter",
+          "when": "view == conan.explorer && !conan.explorerFiltered",
+          "group": "navigation@1"
+        },
+        {
+          "command": "conan.explorer.clearFilter",
+          "when": "view == conan.explorer && conan.explorerFiltered",
+          "group": "navigation@1"
+        },
+        {
+          "command": "conan.explorer.refresh",
+          "when": "view == conan.explorer",
+          "group": "navigation@2"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "conan.explorer.showDetails",
+          "when": "view == conan.explorer && viewItem =~ /\\bdetails\\b/",
+          "group": "1_details@1"
+        },
+        {
+          "command": "conan.explorer.openProfile",
+          "when": "view == conan.explorer && viewItem =~ /\\bopenProfile\\b/",
+          "group": "2_open@1"
+        },
+        {
+          "command": "conan.explorer.openFolder",
+          "when": "view == conan.explorer && viewItem =~ /\\bopenFolder\\b/",
+          "group": "2_open@2"
+        },
+        {
+          "command": "conan.explorer.copyPath",
+          "when": "view == conan.explorer && viewItem =~ /\\bopenFolder\\b/",
+          "group": "3_copy@1"
+        },
+        {
+          "command": "conan.explorer.copyReference",
+          "when": "view == conan.explorer && viewItem =~ /\\bcopyReference\\b/",
+          "group": "3_copy@2"
+        },
+        {
+          "command": "conan.explorer.copyName",
+          "when": "view == conan.explorer && viewItem =~ /\\bcopyName\\b/",
+          "group": "3_copy@3"
+        },
+        {
+          "command": "conan.explorer.logIn",
+          "when": "view == conan.explorer && viewItem =~ /\\blogIn\\b/",
+          "group": "4_logIn@1"
+        },
+        {
+          "command": "conan.explorer.logOut",
+          "when": "view == conan.explorer && viewItem =~ /\\blogOut\\b/",
+          "group": "4_logIn@2"
+        },
+        {
+          "command": "conan.explorer.remove",
+          "when": "view == conan.explorer && viewItem =~ /\\bremove\\b/",
+          "group": "9_remove@1"
+        },
+        {
+          "command": "conan.explorer.logIn",
+          "when": "view == conan.explorer && viewItem =~ /\\blogIn\\b/",
+          "group": "inline"
         }
       ]
     },

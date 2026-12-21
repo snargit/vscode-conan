@@ -38,7 +38,7 @@ import {
   statusHints,
 } from './core/hints';
 import { ProfileChoice, validateProfileChoice } from './core/profileChoice';
-import { FolderStateStore } from './core/settings';
+import { FolderState, FolderStateStore } from './core/settings';
 import { relativePath } from './core/userPresetsFile';
 import {
   buildSucceeded,
@@ -187,6 +187,12 @@ export class ConanController {
   /** Remotes with a "Log In..." notification showing, by workspace folder and remote. */
   private readonly logInOffers = new Set<string>();
   readonly watcher: ChangeWatcher;
+  private readonly changed = new vscode.EventEmitter<void>();
+  /**
+   * Fires when an install or a workspace build ends, and after a log-in or a log-out, so that the
+   * Conan Explorer can show the new state.
+   */
+  readonly onDidChange = this.changed.event;
 
   constructor(private readonly store: FolderStateStore, private readonly output: vscode.OutputChannel) {
     this.watcher = new ChangeWatcher((folder, reasons) => this.onInputsChanged(folder, reasons), {
@@ -405,6 +411,7 @@ export class ConanController {
 
     const running = this.runBuild(folder, project, preset, cancellation, caller).finally(() => {
       this.building.delete(directory);
+      this.changed.fire();
       if (this.recheckAfterInstall.delete(directory)) {
         void this.onInputsChanged(folder, ['files changed during the workspace build']);
       }
@@ -591,6 +598,11 @@ export class ConanController {
     }
   }
 
+  /** True while an install or a workspace build runs for any folder. */
+  isBusy(): boolean {
+    return this.running.size > 0 || this.building.size > 0;
+  }
+
   private busy(directory: string): Promise<unknown> | undefined {
     return this.running.get(directory) ?? this.building.get(directory);
   }
@@ -624,6 +636,7 @@ export class ConanController {
     const directory = project.rootDirectory;
     const running = this.runSync(folder, project, force, cancellation, caller).finally(() => {
       this.running.delete(directory);
+      this.changed.fire();
       if (this.recheckAfterInstall.delete(directory)) {
         void this.onInputsChanged(folder, ['files changed during the install']);
       }
@@ -967,27 +980,50 @@ export class ConanController {
         return;
       }
 
-      const { folder, remote } = picked;
-      const choice = await vscode.window.showWarningMessage(`Log out of the Conan remote '${remote.name}'?`, {
-        modal: true,
-        detail: `Conan deletes its token${remote.user ? ` for ${remote.user}` : ''}. To use the remote again, log in again.`,
-      }, LOG_OUT);
-      if (choice !== LOG_OUT) {
-        return;
-      }
-
-      const result = await vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: `Conan: logging out of ${remote.name}` },
-        () => this.cli(folder).logout(remote.name, line => this.output.appendLine(line)));
-      if (result.succeeded) {
-        this.output.appendLine(`Conan is logged out of remote '${remote.name}'.`);
-        void vscode.window.showInformationMessage(`Conan: logged out of ${remote.name}.`);
-      } else {
-        this.output.show(true);
-        void vscode.window.showErrorMessage(`Conan: the log-out of ${remote.name} failed. See the Conan output for details.`);
-      }
+      await this.confirmLogOut(picked.folder, picked.remote);
     } catch (error) {
       this.reportError(error);
+    }
+  }
+
+  /** Opens the log-in prompt for `remote`, from the Conan Explorer. */
+  async logInToRemote(folder: vscode.WorkspaceFolder | undefined, remote: ConanRemote): Promise<void> {
+    try {
+      await this.promptLogIn(folder, remote);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /** Logs out of `remote` after the user agrees, from the Conan Explorer. */
+  async logOutOfRemote(folder: vscode.WorkspaceFolder | undefined, remote: ConanRemote): Promise<void> {
+    try {
+      await this.confirmLogOut(folder, remote);
+    } catch (error) {
+      this.reportError(error);
+    }
+  }
+
+  /** Asks the user, then logs out of `remote`. */
+  private async confirmLogOut(folder: vscode.WorkspaceFolder | undefined, remote: ConanRemote): Promise<void> {
+    const choice = await vscode.window.showWarningMessage(`Log out of the Conan remote '${remote.name}'?`, {
+      modal: true,
+      detail: `Conan deletes its token${remote.user ? ` for ${remote.user}` : ''}. To use the remote again, log in again.`,
+    }, LOG_OUT);
+    if (choice !== LOG_OUT) {
+      return;
+    }
+
+    const result = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: `Conan: logging out of ${remote.name}` },
+      () => this.cli(folder).logout(remote.name, line => this.output.appendLine(line)));
+    this.changed.fire();
+    if (result.succeeded) {
+      this.output.appendLine(`Conan is logged out of remote '${remote.name}'.`);
+      void vscode.window.showInformationMessage(`Conan: logged out of ${remote.name}.`);
+    } else {
+      this.output.show(true);
+      void vscode.window.showErrorMessage(`Conan: the log-out of ${remote.name} failed. See the Conan output for details.`);
     }
   }
 
@@ -1099,6 +1135,7 @@ export class ConanController {
 
         if (result.succeeded) {
           const loggedInAs = result.user ?? user;
+          this.changed.fire();
           this.output.appendLine(`Conan is logged in to remote '${remote.name}' as '${loggedInAs}'.`);
           void vscode.window.showInformationMessage(`Conan: logged in to ${remote.name} as ${loggedInAs}.`);
           return { ...result, user: loggedInAs };
@@ -1172,6 +1209,19 @@ export class ConanController {
       placeHolder: 'Choose the Conan project folder',
     });
     return pick?.folder;
+  }
+
+  /** The managed folders, with their Conan projects and state, for the Conan Explorer. */
+  explorerFolders(): Array<{ folder: vscode.WorkspaceFolder; project: ConanProject; state: FolderState }> {
+    return this.managedFolders().flatMap(folder => {
+      const project = findConanProject(folder.uri.fsPath);
+      return project ? [{ folder, project, state: this.store.load(project.rootDirectory) }] : [];
+    });
+  }
+
+  /** The Conan command line for `folder`. Conan uses the Conan home that a .conanrc in the folder gives. */
+  conanCli(folder?: vscode.WorkspaceFolder): ConanCli {
+    return this.cli(folder);
   }
 
   private managedFolders(): vscode.WorkspaceFolder[] {

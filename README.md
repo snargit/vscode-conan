@@ -271,9 +271,78 @@ Build Workspace is only offered for a workspace without a root `CMakeLists.txt`.
 with one, or a single conanfile, is one CMake project, which **CMake: Build** builds in order.
 Run through a tool, command or the script on such a folder, it fails with a hint that says so.
 
+## Conan Explorer
+
+The **Conan** view in the activity bar contains the **Conan Explorer**. The explorer shows these
+groups:
+
+- **This Folder**: the managed folder. If more than one managed folder is open, each folder has a
+  group with the name of the folder. Under the folder, each selected host profile shows the
+  dependency graph of its last successful install. Each package shows what the install did, for
+  example downloaded, built or editable. A workspace without a root `CMakeLists.txt` has no
+  graph, because Conan does not report one for it.
+- **Profiles**: the profiles in the Conan home. Click a profile to open its file.
+- **Remotes**: the remotes, with the log-in state of each remote.
+- **Local Cache**: the recipes in the Conan cache, by name. Expand a reference to see its recipe
+  revisions, their packages and the package revisions.
+
+The explorer uses the Conan home of the first managed folder. If no managed folder is open, the
+explorer uses the Conan home of the first workspace folder.
+
+The context menu of an item has the commands that apply to the item:
+
+| Command | Does |
+| --- | --- |
+| **Show Details** | Opens a read-only document with the details of the item. For an item in the cache, the details include its folders. For a package, they also include the size of the package folder. |
+| **Open Profile** | Opens the profile file in the editor. |
+| **Open Folder** | Opens the cache folder of the item in the file manager. |
+| **Copy Path** | Copies the path of the cache folder. |
+| **Copy Reference**, **Copy Name** | Copies the full reference of each selected item, for example `zlib/1.3.1#<recipe revision>:<package ID>`, or the name of a profile or a remote. |
+| **Log In...**, **Log Out...** | Logs in to the remote or out of it, as **Conan: Log In to Remote...** and **Conan: Log Out of Remote...** do. |
+| **Remove from Cache...** | Removes the selected items from the Conan cache. See [Removing items from the cache](#removing-items-from-the-cache). |
+
+The title bar of the view has **Filter Local Cache...** and **Refresh**. A filter shows only the
+references that contain its text. A filter with `*` or `?` is a pattern for the full reference.
+The filter does not change the other groups. The explorer refreshes after each install,
+workspace build, log-in and log-out.
+
+The extension keeps the install graphs in VS Code's workspace storage, with the selected
+profiles. It does not write them into the project.
+
+### Removing items from the cache
+
+1. In **Local Cache**, select one or more items. A recipe name selects all the references that
+   the explorer shows for that name.
+2. Right-click the selection, then select **Remove from Cache...**. Alternatively, press Delete.
+3. Read the list of items in the confirmation.
+4. Select **Remove**.
+
+CAUTION: Make sure that the confirmation lists only the items to remove. You cannot undo a
+removal. Conan downloads or builds the packages again when a project needs them.
+
+The removal does not start while an install or a workspace build runs. A notification shows the
+progress, and you can cancel the removal between two items. Conan's output goes to the **Conan**
+output channel.
+
+### What the explorer shows, and what it keeps hidden
+
+Agents and other extensions can read the text that VS Code shows. Thus the explorer does not show
+these values:
+
+- passwords and tokens, which Conan does not report
+- the values of the environment variables in a profile (the details show only their names)
+- a configuration value whose name looks like a secret, for example a name that contains
+  `token` or `password`
+- a configuration value or a remote URL that contains a user name and a password
+
+The commands of the explorer act only on items that the explorer shows. Another extension or an
+agent cannot give them an item to remove. **Remove from Cache...** and **Log Out...** always ask
+the user first. The explorer has no agent tool.
+
 ## Agents and automation
 
 Everything the commands do can also be done without any UI, by agents and by other extensions.
+The commands of the [Conan Explorer](#conan-explorer) are an exception: they are for the user only.
 There are six operations, reached three ways:
 
 | Operation | Agent tool | Command | Skill script |

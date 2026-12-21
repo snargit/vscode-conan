@@ -262,6 +262,15 @@ The user can also log in without you: with **Log In...** on the notification (wh
 again), with **Conan: Log In to Remote...**, or with `conan remote login <remote>` in their own
 terminal. Only the user can log out, with **Conan: Log Out of Remote...**.
 
+## The Conan Explorer
+
+The extension also has a **Conan Explorer** view for the user. It shows the dependency graph of
+each install, the profiles, the remotes and the Conan cache. It has no tool and no script
+operation, and its commands act only on items that the user selects in the view.
+
+Do not remove packages from the Conan cache with `conan remove` unless the user asks you to. If
+the cache needs cleaning, tell the user to use **Remove from Cache...** in the Conan Explorer.
+
 ## When something's wrong
 
 | Symptom | What to do |
