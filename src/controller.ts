@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import {
@@ -1247,7 +1248,10 @@ export class ConanController {
     });
   }
 
-  /** The Conan command line for `folder`. Conan uses the Conan home that a .conanrc in the folder gives. */
+  /**
+   * The Conan command line for `folder`. Conan uses the Conan home that a .conanrc in the folder
+   * gives. Without a folder, Conan runs in the user's home folder.
+   */
   conanCli(folder?: vscode.WorkspaceFolder): ConanCli {
     return this.cli(folder);
   }
@@ -1265,8 +1269,9 @@ export class ConanController {
   }
 
   private cli(folder?: vscode.WorkspaceFolder): ConanCli {
-    // Run in the folder so Conan honours a .conanrc there (see ConanCli).
-    return new ConanCli(vscode.workspace.getConfiguration('conan', folder?.uri).get<string>('executable') || 'conan', folder?.uri.fsPath);
+    // Run in the folder so Conan honours a .conanrc there (see ConanCli). Without a folder, run in
+    // the home folder, where VS Code's terminal starts when no folder is open.
+    return new ConanCli(vscode.workspace.getConfiguration('conan', folder?.uri).get<string>('executable') || 'conan', folder?.uri.fsPath ?? os.homedir());
   }
 
   /** Reports a failure from an interactive flow to the user. */

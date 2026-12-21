@@ -288,7 +288,9 @@ groups:
   group also shows the total size of the cache.
 
 The explorer uses the Conan home of the first managed folder. If no managed folder is open, the
-explorer uses the Conan home of the first workspace folder.
+explorer uses the Conan home of the first workspace folder. If no folder is open, Conan runs in
+your home folder, as in a new VS Code terminal. In each case, a `.conanrc` in the folder can
+select the Conan home. Without an open folder, the explorer has no **This Folder** group.
 
 The context menu of an item has the commands that apply to the item:
 
