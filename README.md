@@ -298,7 +298,7 @@ The context menu of an item has the commands that apply to the item:
 | **Open Profile** | Opens the profile file in the editor. |
 | **Open Folder** | Opens the cache folder of the item in the file manager. |
 | **Copy Path** | Copies the path of the cache folder. |
-| **Copy Reference**, **Copy Name** | Copies the full reference of each selected item, for example `zlib/1.3.1#<recipe revision>:<package ID>`, or the name of a profile or a remote. |
+| **Copy Reference**, **Copy Name** (Ctrl+C) | Copies the full reference of each selected item, for example `zlib/1.3.1#<recipe revision>:<package ID>`, or the name of a profile or a remote. Each item is on a different line. |
 | **Log In...**, **Log Out...** | Logs in to the remote or out of it, as **Conan: Log In to Remote...** and **Conan: Log Out of Remote...** do. |
 | **Remove from Cache...** | Removes the selected items from the Conan cache. See [Removing items from the cache](#removing-items-from-the-cache). |
 | **Clean Cache...**, **Remove Unused Packages...** | On **Local Cache** only. See [Freeing disk space](#freeing-disk-space). |

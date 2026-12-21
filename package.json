@@ -182,7 +182,13 @@
         "command": "conan.explorer.remove",
         "key": "delete",
         "mac": "cmd+backspace",
-        "when": "focusedView == conan.explorer"
+        "when": "focusedView == conan.explorer && !inputFocus"
+      },
+      {
+        "command": "conan.explorer.copyReference",
+        "key": "ctrl+c",
+        "mac": "cmd+c",
+        "when": "focusedView == conan.explorer && !inputFocus"
       }
     ],
     "menus": {
